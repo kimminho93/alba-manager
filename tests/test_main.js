@@ -529,7 +529,7 @@ test('급여 엑셀: 요약/급여명세서/출퇴근 기록/주차별 요약 �
   assert.ok(bytes.length > 3000);
 });
 
-test('정산 명단 엑셀: 월별 탭(정산/근무기록/주휴판정) + 전체 요약, 사람이 늘어도 탭 수 고정, 총 근무일수·시간 합계', () => {
+test('정산 명단 엑셀: 월별 근무계산표(날짜×직원), 식대 준 날 색, 총 근무일수·시간·식비', () => {
   const mk = (name, month, offDays, extra) => {
     const n = new Date(2026, Number(month.slice(5)), 0).getDate();
     const shifts = [];
@@ -542,26 +542,49 @@ test('정산 명단 엑셀: 월별 탭(정산/근무기록/주휴판정) + 전�
   };
   const list = [mk('철수', '2026-10', []), mk('영희', '2026-10', [8]), mk('철수', '2026-11', [10]), mk('영희', '2026-11', []), mk('민수', '2026-11', [])];
   const sheets = E.payrollRosterSheets(list);
-  assert.deepStrictEqual(sheets.map((x) => x.name),
-    ['전체 요약', '2026-10 정산', '2026-10 근무기록', '2026-10 주휴판정', '2026-11 정산', '2026-11 근무기록', '2026-11 주휴판정']);
-  const text = (sh) => sh.rows.map((row) => row.map((c) => (c && typeof c === 'object' ? c.v : c)).join('|')).join('\n');
-  // 11월 근무기록: 한 날짜(11/2)에 3명이 출근한 기록, 개인별 누적 근무일수/시간, 그날 출근 인원
-  const att = text(sheets[5]);
-  assert.ok(/11\/2\|월\|민수\|09:00\|14:00/.test(att));
-  assert.ok(/11\/2\|월\|철수\|09:00\|14:00\|0\|5\|1일\|5\|/.test(att));   // 철수 첫 출근: 누적 1일·5h
-  assert.ok(/3명/.test(att));
-  assert.ok(!/사람별 합계/.test(att));                                  // 정산 탭과 중복되는 목록은 두지 않음
-  // 철수 11월 마지막 행의 누적 = 정산 결과(근무일수·근무시간)
-  const cheol = list.find((r) => r.name === '철수' && r.payMonth === '2026-11');
-  assert.ok(att.indexOf('|' + cheol.workDays + '일|' + cheol.totalHours + '|') >= 0);
-  // 정산 탭의 합계: 근무일수 = 사람별 출근일수의 합
-  const days11 = list.filter((r) => r.payMonth === '2026-11').reduce((s, r) => s + r.workDays, 0);
-  assert.ok(new RegExp('합계\\|3명\\|\\|\\|' + days11 + '일').test(text(sheets[4])));
-  // 전체 요약: 월별 + 전체 합계 총 근무일수
-  const totalDays = list.reduce((s, r) => s + r.workDays, 0);
-  assert.ok(text(sheets[0]).indexOf('전체 합계||' + totalDays + '일') >= 0);
-  // 사람이 더 늘어도 탭 수는 그대로
-  assert.strictEqual(E.payrollRosterSheets(list.concat([mk('지수', '2026-11', [])])).length, 7);
+  assert.deepStrictEqual(sheets.map((x) => x.name), ['2026-10', '2026-11']);
+  const vals = (sh, r) => sh.rows[r].map((c) => c.v);
+  const styles = (sh, r) => sh.rows[r].map((c) => c.s);
+  const nov = sheets[1];
+  assert.strictEqual(nov.rows.length, 1 + 30 + 1 + 6);           // 이름 + 30일 + 이름 + 합계 6줄
+  assert.strictEqual(sheets[0].rows.length, 1 + 31 + 1 + 6);
+  assert.deepStrictEqual(vals(nov, 0), ['직원명', '', '철수', '영희', '민수']);
+  assert.deepStrictEqual(vals(nov, 1), ['2026-11-01', '일', '-', '-', '-']);
+  assert.deepStrictEqual(vals(nov, 10), ['2026-11-10', '화', '-', '09:00~14:00', '09:00~14:00']);   // 철수 결근
+  assert.deepStrictEqual([1, 2, 7].map((r) => styles(nov, r)[0]), ['gSun', 'gDay', 'gSat']);
+  assert.deepStrictEqual(vals(nov, 31), ['', '', '철수', '영희', '민수']);
+  const nl = list.filter((r) => r.payMonth === '2026-11');
+  assert.deepStrictEqual(vals(nov, 32), ['총 근무일수', ''].concat(nl.map((r) => r.workDays + '일')));
+  assert.deepStrictEqual(vals(nov, 33), ['총 근무시간', ''].concat(nl.map((r) => r.totalHours + '시간')));
+  assert.deepStrictEqual(vals(nov, 34), ['식비', ''].concat(nl.map((r) => r.mealAllowance)));
+  // 수식 = 금액, 색칠된 칸 수 = 식대 준 날 수
+  nl.forEach((r, i) => {
+    assert.strictEqual(nov.rows[34][2 + i].f, r.mealAmount + '*' + r.mealDays);
+    const colored = nov.rows.slice(1, 31).filter((row) => row[2 + i].s === 'gMeal').length;
+    assert.strictEqual(colored, r.days.filter((d) => d.mealEligible).length);
+  });
+  // 사람이 늘어도 탭 수는 그대로, 열만 늘어남
+  const more = E.payrollRosterSheets(list.concat([mk('지수', '2026-11', [])]));
+  assert.strictEqual(more.length, 2);
+  assert.strictEqual(more[1].rows[0].length, 6);
+  // 분이 남는 시간, 식대 미포함, 날짜별이 아닌 입력
+  const shifts = [{ off: false, start: '09:00', end: '09:20', breakMinutes: 0 }, { off: false, start: '09:00', end: '10:20', breakMinutes: 0 }, { off: false, start: '22:00', end: '02:20', breakMinutes: 0 }];
+  const odd = E.calculatePayroll({ name: '식대', hourlyWage: 10000, mode: 'daily', payMonth: '2026-11', dailyShifts: shifts, includeMeal: false });
+  const wk = E.calculatePayroll({ name: '주차', hourlyWage: 10000, mode: 'weekly', payMonth: '2026-11', weekHours: [20, 20, 20, 20.5], includeMeal: false });
+  const o = E.payrollRosterSheets([odd, wk])[0];
+  assert.deepStrictEqual(vals(o, 3), ['2026-11-03', '화', '22:00~02:20', '-']);
+  assert.deepStrictEqual([32, 33, 34].map((r) => vals(o, r).slice(2)), [['3일', '-'], ['6시간', '80시간 30분'], ['-', '-']]);
+  // XML에 쓸 수 없는 글자가 이름에 있어도 파일에 들어가지 않음
+  const bad = E.calculatePayroll({ name: '가\uFFFF나\uFFFE', hourlyWage: 10000, mode: 'daily', payMonth: '2026-11', dailyShifts: shifts });
+  const xml = Buffer.from(E.payrollRosterXlsx([bad])).toString('utf8');
+  assert.ok(xml.indexOf('>가나<') > 0 && !/[\uFFFE\uFFFF]/.test(xml));
+  // 영어: 머리글은 번역, 사람 이름은 그대로
+  E.setLang('en');
+  try {
+    const en = E.payrollRosterSheets([odd, wk])[0];
+    assert.deepStrictEqual(vals(en, 0), ['Name', '', '식대', '주차']);
+    assert.deepStrictEqual(vals(en, 33), ['Total hours', '', '6 h', '80 h 30 min']);
+  } finally { E.setLang('ko'); }
   assert.strictEqual(E.rosterFileName(list), '알바_정산명단_2026-10~2026-11_5명.xlsx');
 });
 

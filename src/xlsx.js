@@ -123,7 +123,9 @@
     '<font><sz val="10"/><color rgb="FF5B6478"/>' + FONT_NAME + '</font>',                       // 5 회색 작은 글씨
     '<font><b/><sz val="20"/><color rgb="FF1F3A8A"/>' + FONT_NAME + '</font>',                   // 6 큰 금액
     '<font><b/><sz val="11"/><color rgb="FFC62828"/>' + FONT_NAME + '</font>',                   // 7 빨강 굵게(일요일)
-    '<font><b/><sz val="11"/><color rgb="FF1F56C4"/>' + FONT_NAME + '</font>'                    // 8 파랑 굵게(토요일)
+    '<font><b/><sz val="11"/><color rgb="FF1F56C4"/>' + FONT_NAME + '</font>',                   // 8 파랑 굵게(토요일)
+    '<font><b/><sz val="13"/><name val="Calibri"/></font>',                                      // 9 근무계산표 이름
+    '<font><sz val="12"/><name val="Calibri"/></font>'                                           // 10 근무계산표 본문
   ];
   var FILLS = [
     '<fill><patternFill patternType="none"/></fill>',                                                              // 0
@@ -136,7 +138,12 @@
     '<fill><patternFill patternType="solid"><fgColor rgb="FF3563F0"/><bgColor indexed="64"/></patternFill></fill>', // 7 파랑(구역 제목)
     '<fill><patternFill patternType="solid"><fgColor rgb="FFF2F4F8"/><bgColor indexed="64"/></patternFill></fill>', // 8 연한 회색(항목명)
     '<fill><patternFill patternType="solid"><fgColor rgb="FFE9EBF0"/><bgColor indexed="64"/></patternFill></fill>', // 9 회색(휴무)
-    '<fill><patternFill patternType="solid"><fgColor rgb="FFEAF1FF"/><bgColor indexed="64"/></patternFill></fill>'  // 10 연한 하늘(토요일)
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFEAF1FF"/><bgColor indexed="64"/></patternFill></fill>', // 10 연한 하늘(토요일)
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFFFC0CB"/><bgColor indexed="64"/></patternFill></fill>', // 11 근무계산표 일요일(분홍)
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFECEAE4"/><bgColor indexed="64"/></patternFill></fill>', // 12 근무계산표 평일(베이지)
+    '<fill><patternFill patternType="solid"><fgColor rgb="FF80CEE1"/><bgColor indexed="64"/></patternFill></fill>', // 13 근무계산표 토요일(하늘)
+    '<fill><patternFill patternType="solid"><fgColor rgb="FF47E1A8"/><bgColor indexed="64"/></patternFill></fill>', // 14 근무계산표 합계 이름(초록)
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFFEF2CD"/><bgColor indexed="64"/></patternFill></fill>' // 15 근무계산표 식대 준 날(연노랑)
   ];
   var THIN = '<left style="thin"><color rgb="FFBFC6D4"/></left><right style="thin"><color rgb="FFBFC6D4"/></right>' +
     '<top style="thin"><color rgb="FFBFC6D4"/></top><bottom style="thin"><color rgb="FFBFC6D4"/></bottom><diagonal/>';
@@ -181,10 +188,14 @@
     ['moneyCBold', 1, 3, 2, 3, 'right', false],
     ['okC', 1, 4, 2, 0, 'center', true],       // 초록 (대상/지급)
     ['badC', 1, 5, 2, 0, 'center', true],      // 빨강 (제외)
-    ['cTextZ', 0, 8, 2, 0, 'center', true],    // 얼룩무늬(날짜 구분용 연한 회색) 가운데 글자
-    ['valueZ', 0, 8, 2, 0, 'left', true],
-    ['hoursZ', 0, 8, 2, 164, 'center', false],
-    ['moneyCZ', 0, 8, 2, 3, 'right', false]
+    // ---- 근무계산표(정산 명단) 양식 ----
+    ['gHead', 9, 0, 1, 0, 'center', false],    // 직원명
+    ['gDay', 10, 12, 1, 0, 'center', false],   // 평일 날짜·요일
+    ['gSat', 10, 13, 1, 0, 'center', false],
+    ['gSun', 10, 11, 1, 0, 'center', false],
+    ['gCell', 10, 0, 1, 0, 'center', true],    // 출근~퇴근, 합계 값
+    ['gMeal', 10, 15, 1, 0, 'center', true],   // 식대 준 날
+    ['gLabel', 10, 14, 1, 0, 'center', false]  // 총 근무일수 등
   ];
   var STYLE = { plain: 0 };
   XF_DEFS.forEach(function (d, i) { STYLE[d[0]] = i; });
@@ -208,7 +219,7 @@
 
   function esc(s) {
     return String(s)
-      .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
+      .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, '')
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
@@ -238,7 +249,8 @@
       return sIdx ? '<c r="' + ref + '"' + sAttr + '/>' : '';
     }
     if (typeof v === 'number' && isFinite(v)) {
-      return '<c r="' + ref + '"' + sAttr + '><v>' + v + '</v></c>';
+      var f = cell !== null && typeof cell === 'object' && cell.f ? '<f>' + esc(cell.f) + '</f>' : '';
+      return '<c r="' + ref + '"' + sAttr + '>' + f + '<v>' + v + '</v></c>';
     }
     return '<c r="' + ref + '"' + sAttr + ' t="inlineStr"><is><t xml:space="preserve">' + esc(v) + '</t></is></c>';
   }
@@ -305,7 +317,7 @@
   /**
    * sheets: [{ name, rows: [[cell, ...], ...], colWidths?: [number], merges?: ['A1:D1'],
    *           tabColor?: 'FF3563F0', hideGrid?: bool, freezeRows?: n, freezeCols?: n, rowHeights?: {행번호(0부터): 높이}, landscape?: bool, autoFilter?: 'A4:K40' }]
-   * cell  : 'text' | 123 | { v: any, s: 'header'|'money'|'moneyBold'|'title'|'text'|'textBold'|'num'|'ok'|'bad'|'plain' }
+   * cell  : 'text' | 123 | { v: any, s: 'header'|'money'|'moneyBold'|'title'|'text'|'textBold'|'num'|'ok'|'bad'|'plain', f?: '7000*23' (숫자 칸의 수식, v 는 계산된 값) }
    * return: Uint8Array (.xlsx 바이너리)
    */
   function buildXlsx(sheets) {

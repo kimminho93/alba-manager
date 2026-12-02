@@ -253,178 +253,72 @@
   }
 
   /* ---------------- 정산 명단(여러 명·여러 달) ----------------
-   * 사람 수가 늘어도 탭이 늘지 않도록 "월" 단위로 묶는다.
-   *   [전체 요약] + 월마다 [정산] [근무기록] [주휴판정] 3개 탭
+   * 매장에서 쓰는 "근무계산" 양식: 달마다 탭 하나, 세로는 날짜, 가로는 직원.
+   *   시간 칸에 색이 있으면 그날 식대를 준 날이다. 사람이 늘면 열이 늘고 탭은 늘지 않는다.
    */
   function monthKey(r) { return r.payMonth || t('월 미지정'); }
-  function monthTitle(key) {
-    var m = /^(\d{4})-(\d{2})$/.exec(key);
-    return m ? t('{y}년 {m}월', { y: m[1], m: Number(m[2]) }) : key;
-  }
 
   function groupByMonth(results) {
     var map = Object.create(null);
     results.forEach(function (r) { (map[monthKey(r)] = map[monthKey(r)] || []).push(r); });
-    return Object.keys(map).sort().map(function (k) { return { key: k, title: monthTitle(k), list: map[k] }; });
+    return Object.keys(map).sort().map(function (k) { return { key: k, list: map[k] }; });
   }
 
-  // 한 사람이 그 달에 출근한 날수 (날짜별 입력이 아니면 null)
-  function dayCount(r) { return r.mode === 'daily' ? r.workDays : null; }
-
-  function sumDays(list) {
-    return list.reduce(function (s, r) { return s + (dayCount(r) || 0); }, 0);
+  // 총 근무시간(분). 날짜별 시간은 소수 둘째 자리로 반올림돼 있어(20분=0.33) 하루씩 분으로 되돌려 더한다
+  function totalMinutes(r) {
+    if (r.mode !== 'daily') return Math.round(r.totalHours * 60);
+    return r.days.reduce(function (s, d) { return s + (d.off ? 0 : Math.round(d.hours * 60)); }, 0);
   }
 
-  /* [전체 요약] 월별 인원·총 근무일수·총 근무시간·인건비 */
-  function payrollOverviewSheet(groups) {
-    var COLS = 10;
+  function hourMinText(min) {
+    var h = Math.floor(min / 60), m = min % 60;
+    if (!m) return t('{h}시간', { h: h });
+    return h ? t('{h}시간 {m}분', { h: h, m: m }) : t('{n}분', { n: m });
+  }
+
+  /* [2026-11] 한 달 근무계산표 */
+  function payrollMonthSheet(g) {
+    var list = g.list;
     var rows = [];
-    var all = [];
-    groups.forEach(function (g) { all = all.concat(g.list); });
-    rows.push([S('band', '알바 급여 정산  ·  전체 요약')].concat(fill(COLS - 1, 'band')));
-    rows.push([S('sub', '월별 인원, 총 근무일수(출근 연인원), 총 근무시간, 급여 합계입니다. 자세한 내용은 각 월의 [정산] [근무기록] [주휴판정] 탭에서 확인하세요.')].concat(fill(COLS - 1, 'sub')));
-    rows.push([]);
-    rows.push([H('월'), H('인원'), H('총 근무일수'), H('총 근무시간(h)'), H('기본급'), H('주휴수당'), H('식대'), H('세전 총액'), H('공제 합계'), H('실수령액 합계')]);
-    var T0 = { n: 0, d: 0, h: 0, base: 0, wk: 0, meal: 0, gross: 0, tax: 0, net: 0 };
-    groups.forEach(function (g) {
-      var s = M.summarizePayrolls(g.list);
-      var days = sumDays(g.list);
-      T0.n += s.count; T0.d += days; T0.h += s.totalHours; T0.base += s.totalBase; T0.wk += s.totalWeekly;
-      T0.meal += s.totalMeal || 0; T0.gross += s.totalGross; T0.tax += s.totalTax || 0; T0.net += s.totalNet;
-      rows.push([S('cText', g.title), S('cText', t('{n}명', { n: s.count })), S('cText', t('{n}일', { n: days })), S('hours', s.totalHours), S('moneyC', s.totalBase),
-        S('moneyC', s.totalWeekly), S('moneyC', s.totalMeal || 0), S('moneyC', s.totalGross),
-        S('moneyC', s.totalTax ? -s.totalTax : 0), S('moneyCBold', s.totalNet)]);
-    });
-    rows.push([S('tot', '전체 합계'), S('tot', ''), S('tot', t('{n}일', { n: T0.d })), S('hoursTot', M.round2(T0.h)), S('moneyCBold', T0.base),
-      S('moneyCBold', T0.wk), S('moneyCBold', T0.meal), S('moneyCBold', T0.gross), S('moneyCBold', T0.tax ? -T0.tax : 0), S('moneyCBold', T0.net)]);
-    rows.push([]);
-    rows.push([S('sub', '※ 총 근무일수는 "날짜별" 입력 방식으로 정산한 사람의 출근일수만 합산합니다 (주차별·월 합계 입력은 출근일을 알 수 없어 제외).')].concat(fill(COLS - 1, 'sub')));
-    return { name: t('전체 요약'), rows: rows, colWidths: [14, 8, 13, 15, 14, 13, 13, 14, 13, 16],
-      merges: ['A1:J1', 'A2:J2', 'A' + rows.length + ':J' + rows.length],
-      tabColor: 'FF1F3A8A', hideGrid: true, freezeRows: 4, rowHeights: { 0: 40, 1: 36 } };
-  }
+    var heights = {};
+    function add(cells, ht) { heights[rows.length] = ht; rows.push(cells); }
+    // 이름은 사용자가 넣은 글자라 번역 사전을 거치지 않는다
+    var names = list.map(function (r) { return { v: r.name, s: 'gHead' }; });
+    function summary(label, cellOf) { add([S('gLabel', label), S('gLabel', '')].concat(list.map(cellOf)), 15); }
 
-  /* [월 정산] 한 줄에 1명 + 총 근무일수/근무시간 합계 */
-  function payrollMonthSettleSheet(g) {
-    var COLS = 14;
-    var s = M.summarizePayrolls(g.list);
-    var rows = [];
-    rows.push([S('band', t('{m} 급여 정산', { m: g.title }))].concat(fill(COLS - 1, 'band')));
-    rows.push([S('sub', t('총 {c}명 · 총 근무일수 {d}일 · 총 근무시간 {h}시간 · 총 입금액 {a}원', { c: s.count, d: sumDays(g.list), h: M.formatNum(s.totalHours, 2), a: won(s.totalNet) }))].concat(fill(COLS - 1, 'sub')));
-    rows.push([]);
-    rows.push([H('No'), H('성명'), H('시급'), H('주 약속일수'), H('근무일수'), H('근무시간(h)'), H('기본급'), H('주휴수당'),
-      H('식대'), H('지각차감'), H('세전총액'), H('세금 방식'), H('공제합계'), H('실수령액')]);
-    g.list.forEach(function (r, i) {
-      rows.push([S('cText', i + 1), S('cText', r.name), S('moneyC', r.hourlyWage), S('cText', t('주 {d}일', { d: r.contractDays })),
-        S('cText', dayCount(r) === null ? '-' : t('{n}일', { n: dayCount(r) })), S('hours', r.totalHours), S('moneyC', r.basePay),
-        S('moneyC', r.weeklyAllowance), S('moneyC', r.mealAllowance || 0), S('moneyC', r.lateDeduction ? -r.lateDeduction : 0),
-        S('moneyC', r.gross), S('cText', r.tax.label), S('moneyC', r.tax.total ? -r.tax.total : 0), S('moneyCBold', r.net)]);
+    // 날짜별 입력이 아닌 사람(주차별·월 합계)은 날짜 칸을 모두 '-' 로 둔다
+    var byDate = list.map(function (r) {
+      var m = {};
+      if (r.mode === 'daily') r.days.forEach(function (d) { m[d.date] = d; });
+      return m;
     });
-    rows.push([S('tot', '합계'), S('tot', t('{n}명', { n: s.count })), S('tot', ''), S('tot', ''), S('tot', t('{n}일', { n: sumDays(g.list) })),
-      S('hoursTot', s.totalHours), S('moneyCBold', s.totalBase), S('moneyCBold', s.totalWeekly), S('moneyCBold', s.totalMeal || 0),
-      S('moneyCBold', s.totalLate ? -s.totalLate : 0), S('moneyCBold', s.totalGross), S('tot', ''),
-      S('moneyCBold', s.totalTax ? -s.totalTax : 0), S('moneyCBold', s.totalNet)]);
-    return { name: g.key + t(' 정산'), rows: rows, colWidths: [6, 12, 10, 12, 11, 12, 13, 12, 12, 11, 13, 22, 12, 15],
-      merges: ['A1:N1', 'A2:N2'], tabColor: 'FF3563F0', freezeRows: 4, landscape: true, rowHeights: { 0: 40, 1: 24 } };
-  }
 
-  /* [월 근무기록] 날짜 순으로 그날 출근한 사람의 출근·퇴근·근무시간·식대 + 그 사람의 누적 근무일수/시간
-   *  (사람별 총합은 [정산] 탭에 있으므로 이 탭에는 별도 합계 목록을 두지 않고, 누적 열의 마지막 값이 개인별 총합) */
-  function payrollMonthAttendanceSheet(g) {
-    var COLS = 12;
-    var recs = [];
-    var skipped = [];
-    g.list.forEach(function (r, ri) {
-      if (r.mode !== 'daily' || !Array.isArray(r.days) || !r.days.length) { skipped.push(r.name); return; }
-      r.days.forEach(function (d) {
-        if (d.off || d.hours <= 0) return;
-        recs.push({ r: r, ri: ri, d: d, key: d.dateStr || String(d.index + 1).padStart(3, '0') });
-      });
+    add([S('gHead', '직원명'), S('gHead', '')].concat(names), 18);
+    list[0].calendar.days.forEach(function (cd) {
+      var ds = cd.dow === 6 ? 'gSun' : (cd.dow === 5 ? 'gSat' : 'gDay');
+      add([S(ds, cd.dateStr), S(ds, cd.dayName)].concat(list.map(function (r, i) {
+        var d = byDate[i][cd.date];
+        if (!d || d.off || d.hours <= 0) return S('gCell', '-');
+        return S(r.includeMeal && d.mealEligible ? 'gMeal' : 'gCell', d.start + '~' + d.end);
+      })), 15.75);
     });
-    recs.sort(function (a, b) { return a.key < b.key ? -1 : (a.key > b.key ? 1 : (a.r.name < b.r.name ? -1 : (a.r.name > b.r.name ? 1 : 0))); });
+    add([S('gCell', ''), S('gCell', '')].concat(names), 18);
 
-    var perDate = Object.create(null);
-    recs.forEach(function (x) { perDate[x.key] = (perDate[x.key] || 0) + 1; });
-
-    var rows = [];
-    rows.push([S('band', t('{m} 근무기록  (날짜별 출근한 사람)', { m: g.title }))].concat(fill(COLS - 1, 'band')));
-    rows.push([S('sub', '날짜 순으로 그날 출근한 사람의 출근·퇴근 시각, 근무시간, 식대를 정리했습니다. "누적" 열은 그 사람이 그날까지 일한 일수·시간이며, 마지막 값이 그 사람의 총 근무일수·시간입니다 ([정산] 탭에도 있습니다). 제목 행 ▼ 버튼으로 이름·날짜별로 걸러볼 수 있습니다.')].concat(fill(COLS - 1, 'sub')));
-    rows.push([]);
-    rows.push([H('날짜'), H('요일'), H('이름'), H('출근'), H('퇴근'), H('휴게(분)'), H('근무시간(h)'), H('누적 근무일수'), H('누적 근무시간(h)'), H('식대'), H('식대(원)'), H('그날 출근 인원')]);
-    var headerRow = rows.length;
-    var lastKey = null, zebra = false;
-    var cum = Object.create(null);
-    recs.forEach(function (x) {
-      var d = x.d, r = x.r;
-      var first = x.key !== lastKey;
-      if (first) { zebra = !zebra; lastKey = x.key; }
-      var z = zebra ? 'Z' : '';
-      var cT = zebra ? 'cTextZ' : 'cText';
-      var meal = r.includeMeal && d.mealEligible;
-      var mc2 = meal ? (d.mealCount || 1) : 0;
-      var c = cum[x.ri] = cum[x.ri] || { days: 0, hours: 0 };
-      c.days += 1; c.hours = M.round2(c.hours + d.hours);
-      var dateStyle = d.dayIndex === 6 ? 'cSun' : (d.dayIndex === 5 ? 'cSat' : cT);
-      rows.push([
-        S(dateStyle, d.dateStr ? md(d.dateStr) : ''), S(dateStyle, d.dayName || ''), S(cT, r.name),
-        S(cT, d.start), S(cT, d.end), S(cT, d.breakMinutes || 0), S('hours' + z, d.hours),
-        S(cT, t('{n}일', { n: c.days })), S('hours' + z, c.hours),
-        r.includeMeal ? (meal ? S('okC', mealLabel(d) || t('지급됨')) : S(cT, t('없음'))) : S(cT, t('미포함')),
-        meal ? S('moneyC' + z, mc2 * r.mealAmount) : S(cT, '-'),
-        first ? S(cT, t('{n}명', { n: perDate[x.key] })) : S(cT, '')
-      ]);
+    summary('총 근무일수', function (r) { return S('gCell', r.mode === 'daily' ? t('{n}일', { n: r.workDays }) : '-'); });
+    summary('총 근무시간', function (r) { return S('gCell', hourMinText(totalMinutes(r))); });
+    summary('식비', function (r) {
+      return r.includeMeal ? { v: r.mealAllowance, s: 'gCell', f: r.mealAmount + '*' + r.mealDays } : S('gCell', '-');
     });
-    var lastData = rows.length;
-    var merges = ['A1:L1', 'A2:L2'];
-    if (skipped.length) {
-      rows.push([]);
-      rows.push([S('sub', t('※ 날짜별 기록이 없는 입력 방식(주차별·월 합계)이라 제외된 사람: ') + skipped.join(', '))].concat(fill(COLS - 1, 'sub')));
-      merges.push('A' + rows.length + ':L' + rows.length);
-    }
-    return { name: g.key + t(' 근무기록'), rows: rows, colWidths: [10, 8, 12, 10, 10, 10, 13, 14, 16, 11, 11, 14],
-      merges: merges, tabColor: 'FF10915A', freezeRows: headerRow, rowHeights: { 0: 40, 1: 52 },
-      autoFilter: 'A' + headerRow + ':L' + lastData };
-  }
+    // 양식에 있는 빈 줄 3개 (직접 적는 칸)
+    for (var k = 0; k < 3; k++) summary('', function () { return S('gCell', '-'); });
 
-  /* [월 주휴판정] 사람별·주차별 약속일수/출근일수/판정 */
-  function payrollMonthWeeklySheet(g) {
-    var COLS = 9;
-    var rows = [];
-    rows.push([S('band', t('{m} 주휴수당 판정', { m: g.title }))].concat(fill(COLS - 1, 'band')));
-    rows.push([S('sub', '주 15시간 이상 + 약속한 출근일을 모두 출근한 주에 주휴수당이 지급됩니다. 공휴일·사업주 사정으로 쉰 주는 사업주가 "지급"으로 인정하면 지급됩니다.')].concat(fill(COLS - 1, 'sub')));
-    rows.push([]);
-    rows.push([H('이름'), H('주차'), H('기간'), H('약속 출근일수'), H('실제 출근일수'), H('근무시간(h)'), H('주휴 판정'), H('주휴수당(원)'), H('식대 횟수')]);
-    var headerRow = rows.length;
-    var totH = 0, totA = 0;
-    g.list.forEach(function (r) {
-      var isDaily = r.mode === 'daily';
-      r.weeks.forEach(function (w) {
-        var v = weekVerdict(r, w);
-        totH += w.hours; totA += w.allowance;
-        rows.push([
-          S('cText', r.name), S('cText', t('{n}주차', { n: w.week })), S('cText', isDaily ? weekPeriod(r, w) : '-'),
-          S('cText', w.partial ? t('월 경계 주') : t('{n}일', { n: w.contractDays })),
-          isDaily ? S(w.partial ? 'cText' : (w.absent && !w.excused ? 'badC' : 'okC'), t('{n}일', { n: w.workDays })) : S(w.absent ? 'badC' : 'cText', w.absent ? t('결근 있음') : '-'),
-          S('hours', w.hours), S(v.style, v.text), S('moneyC', w.allowance),
-          S('cText', r.includeMeal && isDaily ? t('{n}회', { n: w.mealDays || 0 }) : '-')
-        ]);
-      });
-    });
-    var lastData = rows.length;
-    rows.push([S('tot', '합계'), S('tot', ''), S('tot', ''), S('tot', ''), S('tot', t('{n}일', { n: sumDays(g.list) })), S('hoursTot', M.round2(totH)),
-      S('tot', ''), S('moneyCBold', totA), S('tot', '')]);
-    return { name: g.key + t(' 주휴판정'), rows: rows, colWidths: [12, 9, 16, 14, 14, 13, 24, 15, 12],
-      merges: ['A1:I1', 'A2:I2'], tabColor: 'FFB7791F', freezeRows: headerRow, rowHeights: { 0: 40, 1: 36 },
-      autoFilter: 'A' + headerRow + ':I' + lastData };
+    // 긴 이름(최대 20자)이 잘리지 않게 그 열만 넓힌다
+    var widths = [14.43, 14.43].concat(list.map(function (r) { return Math.max(14.43, r.name.length * 2.6 + 2); }));
+    return { name: g.key, rows: rows, colWidths: widths, rowHeights: heights, landscape: list.length > 9 };
   }
 
   function payrollRosterSheets(results) {
-    var groups = groupByMonth(results);
-    var sheets = [payrollOverviewSheet(groups)];
-    groups.forEach(function (g) {
-      sheets.push(payrollMonthSettleSheet(g), payrollMonthAttendanceSheet(g), payrollMonthWeeklySheet(g));
-    });
-    return sheets;
+    return groupByMonth(results).map(payrollMonthSheet);
   }
 
   function payrollSlipXlsx(r) {
@@ -566,10 +460,7 @@
     payrollWeeklySheet: payrollWeeklySheet,
     payrollSlipSheet: payrollSlipSheet,
     payrollRosterSheets: payrollRosterSheets,
-    payrollOverviewSheet: payrollOverviewSheet,
-    payrollMonthSettleSheet: payrollMonthSettleSheet,
-    payrollMonthAttendanceSheet: payrollMonthAttendanceSheet,
-    payrollMonthWeeklySheet: payrollMonthWeeklySheet,
+    payrollMonthSheet: payrollMonthSheet,
     payrollSlipXlsx: payrollSlipXlsx,
     payrollRosterXlsx: payrollRosterXlsx,
     payrollPersonalXlsx: payrollPersonalXlsx,
