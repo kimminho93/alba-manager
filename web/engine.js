@@ -94,7 +94,7 @@
     '미포함': 'Not included',
     '주 15h 이상 + 약속한 출근일 개근한 주: (min(주시간, 40) ÷ 40) × 8시간 × {w}': 'Weeks with 15h+ and full agreed days: (min(weekly h, 40) ÷ 40) × 8 h × {w}',
     '주휴수당 미포함으로 정산 → 0원': 'Settled without weekly holiday pay → ₩0',
-    '점심·저녁 식사 {n}회 × {a}': '{n} lunch/dinner meals × {a}',
+    '식대 {n}회 × {a} (하루 최대 1회)': '{n} meals × {a} (max one per day)',
     '식대 미포함으로 정산 → 0원': 'Settled without meal allowance → ₩0',
     '{n}주 {m}회': 'Wk {n}: {m}',
     ' (총 {m}회 지급)': ' ({m} meals paid in total)',
@@ -222,7 +222,7 @@
 
   /* ---------- 엑셀 (reports.js) ---------- */
   I.addDict({
-    '점심·저녁': 'Lunch+Dinner', '점심': 'Lunch', '저녁': 'Dinner',
+    '점심': 'Lunch', '저녁': 'Dinner',
     '주휴 미포함': 'Weekly holiday: not included',
     '대상 (개근)': 'Eligible (full attendance)',
     '지급 (결근 있으나 인정)': 'Paid (absence excused)',
@@ -249,7 +249,7 @@
     '계산 방법': 'How it is calculated',
     '{h}시간 × {w}원': '{h} h × ₩{w}',
     '{n}주 대상 (15시간 이상 + 약속 출근일 개근)': '{n} wk eligible (15 h+ and all agreed days attended)',
-    '{n}회 × {a}원 (점심·저녁 끼니마다 1회)': '{n} × ₩{a} (once per lunch/dinner)',
+    '{n}회 × {a}원 (하루 최대 1회)': '{n} × ₩{a} (max one per day)',
     "확인할 기록이 없어요.": "No record to check.", "퇴근 시각을 HH:MM 으로 넣어 주세요.": "Enter the clock-out time as HH:MM.", "퇴근 시각이 출근 시각과 같아요.": "Clock-out time is the same as clock-in time.", "이전 출근은 퇴근을 안 찍어 자동 퇴근, 확인 필요로 남김": "Previous clock-in had no clock-out; closed automatically and marked for checking", 
     '{n}분': '{n} min',
     '기본급 + 주휴수당 + 식대': 'Base pay + weekly holiday pay + meals',
@@ -271,7 +271,7 @@
     '급여명세서': 'Pay statement',
     '출퇴근 기록  ·  {n} ({m})': 'Attendance record  ·  {n} ({m})',
     '출근·퇴근 시각, 휴게시간을 뺀 근무시간, 식대 지급 여부를 날짜별로 정리했습니다.  ': 'Clock-in/out times, hours worked excluding breaks, and meal allowance by date.  ',
-    '식대: 점심·저녁 끼니마다 {a}원': 'Meals: ₩{a} per lunch/dinner',
+    '식대: 하루 최대 1회 {a}원': 'Meals: ₩{a}, max one per day',
     '날짜': 'Date', '요일': 'Day', '주차': 'Week', '출근': 'In', '퇴근': 'Out',
     '휴게(분)': 'Break (min)', '근무시간(h)': 'Hours (h)', '식대(원)': 'Meals (₩)', '비고': 'Notes',
     '{n}주차': 'Wk {n}',
@@ -836,7 +836,7 @@
   function pct(v) { return String(Math.round(v * 1000) / 1000); }
   function bp(v) { return Math.round(v * 1000); }   // % → rateTrunc10 단위(1% = 1000)
 
-  /* 점심/저녁 식사 시간대 — 이 시간대에 1시간 이상 겹쳐 일하면 그 끼니 식대가 자동으로 체크된다 */
+  /* 점심/저녁 식사 시간대 — 이 시간대에 1시간 이상 겹쳐 일하면 그 끼니 식대가 자동으로 체크된다 (하루 최대 1회) */
   var DEFAULT_MEAL_TIMES = { lunchStart: '11:00', lunchEnd: '14:00', dinnerStart: '17:00', dinnerEnd: '20:00' };
   var MEAL_TIMES = Object.assign({}, DEFAULT_MEAL_TIMES);
   var MEAL_OVERLAP_MIN = 60;
@@ -864,7 +864,9 @@
    * 하루 근무에 대한 식대 판정.
    *  - 자동: 기준시간(mealMinHours) 이상 일했고, 점심/저녁 시간대와 1시간 이상 겹치면 그 끼니 체크
    *          (어느 시간대와도 안 겹치면 한 번은 지급: 야간 근무 등은 저녁, 이른 근무는 점심)
-   *  - 직접 고침: shift.meals = ['L','D'] 중 체크한 것 (자동 결과를 덮어씀)
+   *  - 직접 고침: shift.meals = ['L'] / ['D'] / [] (자동 결과를 덮어씀)
+   *  - 식대는 하루 최대 1회: 점심·저녁에 모두 걸치면 점심 1회로 센다.
+   *    예전 규칙으로 ['L','D'] 가 저장된 날도 여기서 1회로 줄인다(저장된 기록은 고치지 않음).
    */
   function mealsForShift(sh, minMealH) {
     var none = { lunch: false, dinner: false, auto: { lunch: false, dinner: false }, manual: false };
@@ -887,9 +889,11 @@
       if (!auto.lunch && !auto.dinner) {
         if (overnight || s >= 20 * 60) auto.dinner = true; else auto.lunch = true;
       }
+      if (auto.lunch) auto.dinner = false;
     }
     if (Array.isArray(sh.meals)) {
-      return { lunch: sh.meals.indexOf('L') >= 0, dinner: sh.meals.indexOf('D') >= 0, auto: auto, manual: true };
+      var lunch = sh.meals.indexOf('L') >= 0;
+      return { lunch: lunch, dinner: !lunch && sh.meals.indexOf('D') >= 0, auto: auto, manual: true };
     }
     return { lunch: auto.lunch, dinner: auto.dinner, auto: auto, manual: false };
   }
@@ -1144,7 +1148,7 @@
     });
 
     var mealFormula = r.includeMeal
-      ? t('점심·저녁 식사 {n}회 × {a}', { n: r.mealDays, a: W(r.mealAmount) })
+      ? t('식대 {n}회 × {a} (하루 최대 1회)', { n: r.mealDays, a: W(r.mealAmount) })
       : t('식대 미포함으로 정산 → 0원');
     var mealDetail = '';
     if (r.includeMeal && r.mode === 'daily') {
@@ -1239,7 +1243,7 @@
           weekWorkDays[cd.weekIndex] += 1;
         }
         weekCalDays[cd.weekIndex] += 1;
-        dailyMealDays += mealCount;           // 식대는 끼니 수(점심·저녁 각각 1회)로 센다
+        dailyMealDays += mealCount;           // 식대는 하루 최대 1회
         weekMealDays[cd.weekIndex] += mealCount;
         weekHours[cd.weekIndex] = M.round2(weekHours[cd.weekIndex] + h);
         daysDetail.push({
@@ -2990,16 +2994,10 @@
   /* ---------------- 급여 ---------------- */
 
   // 주 판정 문구/스타일 (엑셀용)
-  /* 하루 식대 표시: 점심 / 저녁 / 점심·저녁 */
+  /* 하루 식대 표시: 점심 / 저녁 (하루 최대 1회) */
   function mealLabel(d) {
     var m = d.meals || {};
-    return m.lunch && m.dinner ? t('점심·저녁') : (m.lunch ? t('점심') : (m.dinner ? t('저녁') : ''));
-  }
-
-  /* 하루 식대 표시: 점심 / 저녁 / 점심·저녁 */
-  function mealLabel(d) {
-    var m = d.meals || {};
-    return m.lunch && m.dinner ? t('점심·저녁') : (m.lunch ? t('점심') : (m.dinner ? t('저녁') : ''));
+    return m.lunch ? t('점심') : (m.dinner ? t('저녁') : '');
   }
 
   function weekVerdict(r, w) {
@@ -3057,7 +3055,7 @@
     }
     line('기본급', r.basePay, t('{h}시간 × {w}원', { h: M.formatNum(r.totalHours, 2), w: won(r.hourlyWage) }));
     line('주휴수당', r.weeklyAllowance, r.includeWeekly ? t('{n}주 대상 (15시간 이상 + 약속 출근일 개근)', { n: eligibleWeeks }) : t('미포함'));
-    line('식대', r.mealAllowance || 0, r.includeMeal ? t('{n}회 × {a}원 (점심·저녁 끼니마다 1회)', { n: r.mealDays, a: won(r.mealAmount) }) : t('미포함'));
+    line('식대', r.mealAllowance || 0, r.includeMeal ? t('{n}회 × {a}원 (하루 최대 1회)', { n: r.mealDays, a: won(r.mealAmount) }) : t('미포함'));
     if (r.lateDeduction) line('지각·조퇴 차감', -r.lateDeduction, t('{n}분', { n: r.lateMinutes }));
     line('세전 총액', r.gross, '기본급 + 주휴수당 + 식대', true);
     line('공제 합계', r.tax.total ? -r.tax.total : 0, r.tax.label);
@@ -3111,8 +3109,8 @@
     var merges = ['A1:J1', 'A2:J2'];
     var COLS = 10;
     rows.push([S('band', t('출퇴근 기록  ·  {n} ({m})', { n: r.name, m: r.payMonthLabel }))].concat(fill(COLS - 1, 'band')));
-    rows.push([S('sub', '출근·퇴근 시각, 휴게시간을 뺀 근무시간, 식대 지급 여부를 날짜별로 정리했습니다.  ' +
-      (r.includeMeal ? t('식대: 점심·저녁 끼니마다 {a}원', { a: won(r.mealAmount) }) : ''))].concat(fill(COLS - 1, 'sub')));
+    rows.push([S('sub', t('출근·퇴근 시각, 휴게시간을 뺀 근무시간, 식대 지급 여부를 날짜별로 정리했습니다.  ') +
+      (r.includeMeal ? t('식대: 하루 최대 1회 {a}원', { a: won(r.mealAmount) }) : ''))].concat(fill(COLS - 1, 'sub')));
     rows.push([]);
     rows.push([H('날짜'), H('요일'), H('주차'), H('출근'), H('퇴근'), H('휴게(분)'), H('근무시간(h)'), H('식대'), H('식대(원)'), H('비고')]);
 

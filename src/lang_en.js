@@ -43,7 +43,7 @@
     '미포함': 'Not included',
     '주 15h 이상 + 약속한 출근일 개근한 주: (min(주시간, 40) ÷ 40) × 8시간 × {w}': 'Weeks with 15h+ and full agreed days: (min(weekly h, 40) ÷ 40) × 8 h × {w}',
     '주휴수당 미포함으로 정산 → 0원': 'Settled without weekly holiday pay → ₩0',
-    '점심·저녁 식사 {n}회 × {a}': '{n} lunch/dinner meals × {a}',
+    '식대 {n}회 × {a} (하루 최대 1회)': '{n} meals × {a} (max one per day)',
     '식대 미포함으로 정산 → 0원': 'Settled without meal allowance → ₩0',
     '{n}주 {m}회': 'Wk {n}: {m}',
     ' (총 {m}회 지급)': ' ({m} meals paid in total)',
@@ -171,7 +171,7 @@
 
   /* ---------- 엑셀 (reports.js) ---------- */
   I.addDict({
-    '점심·저녁': 'Lunch+Dinner', '점심': 'Lunch', '저녁': 'Dinner',
+    '점심': 'Lunch', '저녁': 'Dinner',
     '주휴 미포함': 'Weekly holiday: not included',
     '대상 (개근)': 'Eligible (full attendance)',
     '지급 (결근 있으나 인정)': 'Paid (absence excused)',
@@ -198,7 +198,7 @@
     '계산 방법': 'How it is calculated',
     '{h}시간 × {w}원': '{h} h × ₩{w}',
     '{n}주 대상 (15시간 이상 + 약속 출근일 개근)': '{n} wk eligible (15 h+ and all agreed days attended)',
-    '{n}회 × {a}원 (점심·저녁 끼니마다 1회)': '{n} × ₩{a} (once per lunch/dinner)',
+    '{n}회 × {a}원 (하루 최대 1회)': '{n} × ₩{a} (max one per day)',
     "확인할 기록이 없어요.": "No record to check.", "퇴근 시각을 HH:MM 으로 넣어 주세요.": "Enter the clock-out time as HH:MM.", "퇴근 시각이 출근 시각과 같아요.": "Clock-out time is the same as clock-in time.", "이전 출근은 퇴근을 안 찍어 자동 퇴근, 확인 필요로 남김": "Previous clock-in had no clock-out; closed automatically and marked for checking", 
     '{n}분': '{n} min',
     '기본급 + 주휴수당 + 식대': 'Base pay + weekly holiday pay + meals',
@@ -220,7 +220,7 @@
     '급여명세서': 'Pay statement',
     '출퇴근 기록  ·  {n} ({m})': 'Attendance record  ·  {n} ({m})',
     '출근·퇴근 시각, 휴게시간을 뺀 근무시간, 식대 지급 여부를 날짜별로 정리했습니다.  ': 'Clock-in/out times, hours worked excluding breaks, and meal allowance by date.  ',
-    '식대: 점심·저녁 끼니마다 {a}원': 'Meals: ₩{a} per lunch/dinner',
+    '식대: 하루 최대 1회 {a}원': 'Meals: ₩{a}, max one per day',
     '날짜': 'Date', '요일': 'Day', '주차': 'Week', '출근': 'In', '퇴근': 'Out',
     '휴게(분)': 'Break (min)', '근무시간(h)': 'Hours (h)', '식대(원)': 'Meals (₩)', '비고': 'Notes',
     '{n}주차': 'Wk {n}',

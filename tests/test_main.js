@@ -144,12 +144,13 @@ test('월별 실제 달력 주차(buildMonthCalendar) & 출퇴근 시각(calcShi
   assert.strictEqual(r.weeks.length, 6);
 });
 
-test('식대: 점심/저녁 시간대에 따라 자동 체크, 둘 다 걸치면 하루 2회, 직접 고친 날은 그대로, 기준시간 미달이면 없음', () => {
+test('식대: 점심/저녁 시간대에 따라 자동 체크, 둘 다 걸쳐도 하루 1회, 직접 고친 날은 그대로, 기준시간 미달이면 없음', () => {
   const sh = (start, end, extra) => Object.assign({ off: false, start, end, breakMinutes: 0 }, extra || {});
   const m = (s, e) => E.mealsForShift(sh(s, e), 4);
   assert.deepStrictEqual([m('09:00', '14:00').lunch, m('09:00', '14:00').dinner], [true, false]);
   assert.deepStrictEqual([m('14:00', '19:00').lunch, m('14:00', '19:00').dinner], [false, true]);
-  assert.deepStrictEqual([m('11:00', '21:00').lunch, m('11:00', '21:00').dinner], [true, true]);   // 풀타임: 점심·저녁 모두
+  assert.deepStrictEqual([m('11:00', '21:00').lunch, m('11:00', '21:00').dinner], [true, false]);  // 풀타임: 둘 다 걸쳐도 점심 1회
+  assert.deepStrictEqual([m('12:00', '22:30').lunch, m('12:00', '22:30').dinner, m('12:00', '22:30').auto.dinner], [true, false, false]);
   assert.deepStrictEqual([m('22:00', '03:00').lunch, m('22:00', '03:00').dinner], [false, true]);  // 야간: 시간대 안 겹쳐도 한 번 (저녁)
   assert.deepStrictEqual([m('06:00', '11:00').lunch, m('06:00', '11:00').dinner], [true, false]);  // 이른 근무: 한 번 (점심)
   assert.deepStrictEqual([m('09:00', '12:59').lunch, m('09:00', '12:59').dinner], [false, false]); // 4시간 미만
@@ -159,23 +160,32 @@ test('식대: 점심/저녁 시간대에 따라 자동 체크, 둘 다 걸치면
   assert.strictEqual(E.mealsForShift(sh('09:00', '12:00', { meals: ['L'] }), 4).lunch, true);
   assert.strictEqual(E.mealsForShift({ off: true, start: '09:00', end: '14:00', breakMinutes: 0, meals: ['L', 'D'] }, 4).lunch, false);
 
-  // 한 달 계산: 2일 풀타임(점심+저녁), 3일은 4시간 근무 → 끼니 수로 센다
+  // 예전 규칙으로 저장된 ['L','D'] 도 1회, 저녁만 직접 고른 날은 저녁 1회, 둘 다 끈 날은 0회
+  const pick = (meals) => { const x = E.mealsForShift(sh('11:00', '21:00', { meals }), 4); return [x.lunch, x.dinner]; };
+  assert.deepStrictEqual([pick(['L', 'D']), pick(['D', 'L']), pick(['D']), pick([])], [[true, false], [true, false], [false, true], [false, false]]);
+
+  // 한 달 계산: 2일 풀타임, 3일은 4시간 근무 → 하루 1회씩
   const shifts = [];
   for (let d = 1; d <= 30; d++) shifts.push({ off: d !== 2 && d !== 3, start: d === 2 ? '06:00' : '09:00', end: d === 2 ? '23:00' : '13:00', breakMinutes: 0 });
   const calc = (list) => E.calculatePayroll({ name: '식대', hourlyWage: 10000, mode: 'daily', payMonth: '2026-11', dailyShifts: list,
     includeMeal: true, mealMinHours: 4, mealAmount: 8000, tax: 'none' });
   const r = calc(shifts);
-  assert.strictEqual(r.mealDays, 3);          // 2일: 점심+저녁 2회, 3일: 점심 1회
-  assert.strictEqual(r.mealAllowance, 24000);
-  assert.strictEqual(r.days[1].mealCount, 2);
-  assert.deepStrictEqual(r.days[1].meals, { lunch: true, dinner: true });
-  // 2일의 저녁을 직접 뺌 → 2회
-  shifts[1] = Object.assign({}, shifts[1], { meals: ['L'] });
-  assert.strictEqual(calc(shifts).mealDays, 2);
+  assert.strictEqual(r.mealDays, 2);
+  assert.strictEqual(r.mealAllowance, 16000);
+  assert.strictEqual(r.days[1].mealCount, 1);
+  assert.deepStrictEqual(r.days[1].meals, { lunch: true, dinner: false });
+  assert.strictEqual(r.weeks.reduce((s, w) => s + w.mealDays, 0), 2);
+  // 정산 명단 엑셀: 노란 칸 수 = 식대 횟수, 식비 = 단가*횟수
+  const sheet = E.payrollRosterSheets([r])[0];
+  assert.strictEqual(sheet.rows.filter((row) => row[2] && row[2].s === 'gMeal').length, 2);
+  assert.deepStrictEqual([sheet.rows[34][2].v, sheet.rows[34][2].f], [16000, '8000*2']);
+  // 2일의 식대를 직접 끔 → 1회
+  shifts[1] = Object.assign({}, shifts[1], { meals: [] });
+  assert.strictEqual(calc(shifts).mealDays, 1);
   // 기준(4시간)에 못 미치면 자동으로는 없음
   shifts[1] = { off: false, start: '06:00', end: '23:00', breakMinutes: 0 };
   shifts[2] = { off: false, start: '09:00', end: '12:59', breakMinutes: 0 };
-  assert.strictEqual(calc(shifts).mealDays, 2);
+  assert.strictEqual(calc(shifts).mealDays, 1);
   // 식사 시간대 설정을 바꾸면 자동 판정도 바뀜
   try {
     E.setMealTimes({ lunchStart: '12:00', lunchEnd: '15:00' });
@@ -195,7 +205,7 @@ test('식대 직접 고침은 알바생 월 기록에 저장되고 백업 후에
   const back = E.parseBackup(E.buildBackup({ workers: [w], archive: [], presets: [], store: {} }));
   assert.deepStrictEqual(back.data.workers[0].months['2026-11'].dailyShifts[0].meals, ['L']);
   const r = E.calculatePayroll(E.workerPayrollInput(back.data.workers[0], '2026-11'));
-  assert.strictEqual(r.mealDays, 3);   // 1일 점심 1회 + 2일 점심·저녁 2회
+  assert.strictEqual(r.mealDays, 2);   // 하루 1회씩 이틀
 });
 
 test('주 5일 약속인데 4일만 출근한 주는 주휴수당 없음 (일별 모드)', () => {

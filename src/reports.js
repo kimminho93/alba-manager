@@ -42,16 +42,10 @@
   /* ---------------- 급여 ---------------- */
 
   // 주 판정 문구/스타일 (엑셀용)
-  /* 하루 식대 표시: 점심 / 저녁 / 점심·저녁 */
+  /* 하루 식대 표시: 점심 / 저녁 (하루 최대 1회) */
   function mealLabel(d) {
     var m = d.meals || {};
-    return m.lunch && m.dinner ? t('점심·저녁') : (m.lunch ? t('점심') : (m.dinner ? t('저녁') : ''));
-  }
-
-  /* 하루 식대 표시: 점심 / 저녁 / 점심·저녁 */
-  function mealLabel(d) {
-    var m = d.meals || {};
-    return m.lunch && m.dinner ? t('점심·저녁') : (m.lunch ? t('점심') : (m.dinner ? t('저녁') : ''));
+    return m.lunch ? t('점심') : (m.dinner ? t('저녁') : '');
   }
 
   function weekVerdict(r, w) {
@@ -109,7 +103,7 @@
     }
     line('기본급', r.basePay, t('{h}시간 × {w}원', { h: M.formatNum(r.totalHours, 2), w: won(r.hourlyWage) }));
     line('주휴수당', r.weeklyAllowance, r.includeWeekly ? t('{n}주 대상 (15시간 이상 + 약속 출근일 개근)', { n: eligibleWeeks }) : t('미포함'));
-    line('식대', r.mealAllowance || 0, r.includeMeal ? t('{n}회 × {a}원 (점심·저녁 끼니마다 1회)', { n: r.mealDays, a: won(r.mealAmount) }) : t('미포함'));
+    line('식대', r.mealAllowance || 0, r.includeMeal ? t('{n}회 × {a}원 (하루 최대 1회)', { n: r.mealDays, a: won(r.mealAmount) }) : t('미포함'));
     if (r.lateDeduction) line('지각·조퇴 차감', -r.lateDeduction, t('{n}분', { n: r.lateMinutes }));
     line('세전 총액', r.gross, '기본급 + 주휴수당 + 식대', true);
     line('공제 합계', r.tax.total ? -r.tax.total : 0, r.tax.label);
@@ -163,8 +157,8 @@
     var merges = ['A1:J1', 'A2:J2'];
     var COLS = 10;
     rows.push([S('band', t('출퇴근 기록  ·  {n} ({m})', { n: r.name, m: r.payMonthLabel }))].concat(fill(COLS - 1, 'band')));
-    rows.push([S('sub', '출근·퇴근 시각, 휴게시간을 뺀 근무시간, 식대 지급 여부를 날짜별로 정리했습니다.  ' +
-      (r.includeMeal ? t('식대: 점심·저녁 끼니마다 {a}원', { a: won(r.mealAmount) }) : ''))].concat(fill(COLS - 1, 'sub')));
+    rows.push([S('sub', t('출근·퇴근 시각, 휴게시간을 뺀 근무시간, 식대 지급 여부를 날짜별로 정리했습니다.  ') +
+      (r.includeMeal ? t('식대: 하루 최대 1회 {a}원', { a: won(r.mealAmount) }) : ''))].concat(fill(COLS - 1, 'sub')));
     rows.push([]);
     rows.push([H('날짜'), H('요일'), H('주차'), H('출근'), H('퇴근'), H('휴게(분)'), H('근무시간(h)'), H('식대'), H('식대(원)'), H('비고')]);
 

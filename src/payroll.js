@@ -64,7 +64,7 @@
   function pct(v) { return String(Math.round(v * 1000) / 1000); }
   function bp(v) { return Math.round(v * 1000); }   // % → rateTrunc10 단위(1% = 1000)
 
-  /* 점심/저녁 식사 시간대 — 이 시간대에 1시간 이상 겹쳐 일하면 그 끼니 식대가 자동으로 체크된다 */
+  /* 점심/저녁 식사 시간대 — 이 시간대에 1시간 이상 겹쳐 일하면 그 끼니 식대가 자동으로 체크된다 (하루 최대 1회) */
   var DEFAULT_MEAL_TIMES = { lunchStart: '11:00', lunchEnd: '14:00', dinnerStart: '17:00', dinnerEnd: '20:00' };
   var MEAL_TIMES = Object.assign({}, DEFAULT_MEAL_TIMES);
   var MEAL_OVERLAP_MIN = 60;
@@ -92,7 +92,9 @@
    * 하루 근무에 대한 식대 판정.
    *  - 자동: 기준시간(mealMinHours) 이상 일했고, 점심/저녁 시간대와 1시간 이상 겹치면 그 끼니 체크
    *          (어느 시간대와도 안 겹치면 한 번은 지급: 야간 근무 등은 저녁, 이른 근무는 점심)
-   *  - 직접 고침: shift.meals = ['L','D'] 중 체크한 것 (자동 결과를 덮어씀)
+   *  - 직접 고침: shift.meals = ['L'] / ['D'] / [] (자동 결과를 덮어씀)
+   *  - 식대는 하루 최대 1회: 점심·저녁에 모두 걸치면 점심 1회로 센다.
+   *    예전 규칙으로 ['L','D'] 가 저장된 날도 여기서 1회로 줄인다(저장된 기록은 고치지 않음).
    */
   function mealsForShift(sh, minMealH) {
     var none = { lunch: false, dinner: false, auto: { lunch: false, dinner: false }, manual: false };
@@ -115,9 +117,11 @@
       if (!auto.lunch && !auto.dinner) {
         if (overnight || s >= 20 * 60) auto.dinner = true; else auto.lunch = true;
       }
+      if (auto.lunch) auto.dinner = false;
     }
     if (Array.isArray(sh.meals)) {
-      return { lunch: sh.meals.indexOf('L') >= 0, dinner: sh.meals.indexOf('D') >= 0, auto: auto, manual: true };
+      var lunch = sh.meals.indexOf('L') >= 0;
+      return { lunch: lunch, dinner: !lunch && sh.meals.indexOf('D') >= 0, auto: auto, manual: true };
     }
     return { lunch: auto.lunch, dinner: auto.dinner, auto: auto, manual: false };
   }
@@ -372,7 +376,7 @@
     });
 
     var mealFormula = r.includeMeal
-      ? t('점심·저녁 식사 {n}회 × {a}', { n: r.mealDays, a: W(r.mealAmount) })
+      ? t('식대 {n}회 × {a} (하루 최대 1회)', { n: r.mealDays, a: W(r.mealAmount) })
       : t('식대 미포함으로 정산 → 0원');
     var mealDetail = '';
     if (r.includeMeal && r.mode === 'daily') {
@@ -467,7 +471,7 @@
           weekWorkDays[cd.weekIndex] += 1;
         }
         weekCalDays[cd.weekIndex] += 1;
-        dailyMealDays += mealCount;           // 식대는 끼니 수(점심·저녁 각각 1회)로 센다
+        dailyMealDays += mealCount;           // 식대는 하루 최대 1회
         weekMealDays[cd.weekIndex] += mealCount;
         weekHours[cd.weekIndex] = M.round2(weekHours[cd.weekIndex] + h);
         daysDetail.push({

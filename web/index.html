@@ -11,8 +11,8 @@
   <meta name="theme-color" content="#3563e9">
   <title>사장님 도우미 · 알바 급여 & 매장 점검</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧾</text></svg>">
-  <script src="./boot.js?v=202612020900"></script>
-  <link rel="stylesheet" href="./style.css?v=202612020900">
+  <script src="./boot.js?v=202612031000"></script>
+  <link rel="stylesheet" href="./style.css?v=202612031000">
 </head>
 <body class="on-payroll">
   <header class="app-header">
@@ -281,7 +281,7 @@
                 </div>
               </label>
               <label class="field">
-                <span>1회(끼니) 식대 금액</span>
+                <span>하루 식대 금액</span>
                 <div class="input-unit">
                   <input id="pMealAmount" type="number" min="0" step="500" value="8000">
                   <b>원</b>
@@ -851,7 +851,7 @@
                     <input id="sMinWage" type="number" inputmode="numeric" min="0" step="10">
                   </label>
                   <h4 class="acc-sub">식사 시간대</h4>
-                  <p class="set-sub">이 시간대에 1시간 이상 겹쳐 일하면 그 끼니 식대가 자동으로 체크됩니다. (달력에서 날짜마다 직접 고칠 수 있습니다)</p>
+                  <p class="set-sub">이 시간대에 1시간 이상 겹쳐 일하면 그 끼니 식대가 자동으로 체크됩니다. 점심·저녁에 모두 걸쳐도 식대는 하루 1회입니다. (달력에서 날짜마다 직접 고칠 수 있습니다)</p>
                   <div class="set-grid">
                     <label class="field set-field"><span>점심 시작</span><input id="sMeal_lunchStart" type="time"></label>
                     <label class="field set-field"><span>점심 끝</span><input id="sMeal_lunchEnd" type="time"></label>
@@ -1137,8 +1137,8 @@
             </ul>
             <p class="guide-step-title">식대</p>
             <ul>
-              <li>하루 <b>기준 시간(기본 4시간) 이상</b> 일하면 식대가 붙습니다. 근무 시간이 <b>점심(기본 11~14시)·저녁(기본 17~20시)</b> 시간대와 1시간 이상 겹치면 그 끼니가 자동 체크되고, 풀타임이면 <b>점심·저녁 2회</b>가 됩니다.</li>
-              <li>달력에서 날짜를 누르면 나오는 <b>점심 / 저녁 체크박스</b>로 직접 빼거나 더할 수 있습니다. 시간대·기준 시간·1회 금액은 ⚙️ 설정과 식대 박스에서 바꿀 수 있어요.</li>
+              <li>하루 <b>기준 시간(기본 4시간) 이상</b> 일하면 식대가 붙습니다. 근무 시간이 <b>점심(기본 11~14시)·저녁(기본 17~20시)</b> 시간대와 1시간 이상 겹치면 그 끼니가 자동 체크됩니다. 둘 다 걸쳐도 <b>식대는 하루 1회</b>입니다.</li>
+              <li>달력에서 날짜를 누르면 나오는 <b>점심 / 저녁 체크박스</b>로 직접 빼거나 바꿀 수 있습니다(하루에 하나만 체크됩니다). 시간대·기준 시간·하루 식대 금액은 ⚙️ 설정과 식대 박스에서 바꿀 수 있어요.</li>
               <li><b>식대는 실비</b>로 보아 세금·보험료 계산에서 빠집니다. 3.3%나 4대보험은 식대를 뺀 금액에만 붙고, 실수령액에는 식대가 그대로 더해집니다.</li>
             </ul>
           </div>
@@ -1577,10 +1577,10 @@
     </div>
   </div>
 
-  <script src="./engine.js?v=202612020900"></script>
-  <script src="./lang_web.js?v=202612020900"></script>
-  <script src="./i18n.js?v=202612020900"></script>
-  <script src="./gsync.js?v=202612020900"></script>
-  <script src="./app.js?v=202612020900"></script>
+  <script src="./engine.js?v=202612031000"></script>
+  <script src="./lang_web.js?v=202612031000"></script>
+  <script src="./i18n.js?v=202612031000"></script>
+  <script src="./gsync.js?v=202612031000"></script>
+  <script src="./app.js?v=202612031000"></script>
 </body>
 </html>

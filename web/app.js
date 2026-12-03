@@ -574,12 +574,8 @@
     return o;
   }
 
-  function mealShort(m) {
-    return m.lunch && m.dinner ? tr('점저') : (m.lunch ? tr('점') : (m.dinner ? tr('저') : ''));
-  }
-
   function mealWords(m) {
-    return m.lunch && m.dinner ? tr('점심·저녁') : (m.lunch ? tr('점심') : (m.dinner ? tr('저녁') : ''));
+    return m.lunch ? tr('점심') : (m.dinner ? tr('저녁') : '');
   }
 
   function renderTimeEditor() {
@@ -754,8 +750,7 @@
         var mealBarHtml = '';
         if (!isOff && r.includeMeal) {
           if (isMeal) {
-            var two = day.meals && day.meals.lunch && day.meals.dinner;
-            mealBarHtml = '<div class="cal-meal-icon cal-meal-bar' + (two ? ' two' : '') + '" title="' + escHtml(tr('식대: {w}', { w: mealWords(day.meals) })) + '">' + (two ? '<i></i><i></i>' : '') + '</div>';
+            mealBarHtml = '<div class="cal-meal-icon cal-meal-bar" title="' + escHtml(tr('식대: {w}', { w: mealWords(day.meals) })) + '"></div>';
           } else {
             mealBarHtml = '<div class="cal-meal-bar none" title="' + escHtml(tr('식대 없음')) + '"></div>';
           }
@@ -884,7 +879,7 @@
       $('dailyMealDays').textContent = r.mealDays;
 
       $('mealSummaryText').textContent = r.includeMeal
-        ? tr('점심·저녁 {n}회 × {a} = +{b}', { n: r.mealDays, a: E.moneyText(r.mealAmount), b: E.moneyText(r.mealAllowance) })
+        ? tr('식대 {n}회 × {a} = +{b}', { n: r.mealDays, a: E.moneyText(r.mealAmount), b: E.moneyText(r.mealAllowance) })
         : tr('체크 시 점심·저녁 식사 시간에 일한 날 식대를 추가 지급합니다');
 
       renderMonthCalendar(r);
@@ -1782,9 +1777,10 @@
       applyEditorToSelectedDay();
     });
 
-    // 식대 점심/저녁 체크: 자동 결과와 같게 되돌리면 '자동'으로, 다르게 고치면 '직접 고침'
+    // 식대 점심/저녁 체크(하루 최대 1회라 하나를 켜면 다른 하나는 꺼짐): 자동 결과와 같게 되돌리면 '자동'으로, 다르게 고치면 '직접 고침'
     ['mealLunch', 'mealDinner'].forEach(function (id) {
       $(id).addEventListener('change', function () {
+        if ($(id).checked) $(id === 'mealLunch' ? 'mealDinner' : 'mealLunch').checked = false;
         var base = currentEditorShift();
         delete base.meals;
         var minMeal = E.toNumber($('pMealMinHours').value, 4);

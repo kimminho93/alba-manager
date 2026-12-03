@@ -3170,18 +3170,12 @@ nav.tabs .tabs-store { display: none; }
   #tab-payroll .cal-day-cell.is-working .cal-shift-range span { color: var(--primary-ink); font-weight: 700; }
   #tab-payroll .cal-day-cell.is-working .cal-live { font-size: 10px; opacity: .95; }
 
-  /* 칸 아래 4px 파란 막대 = 식대 (2끼는 2칸, 식대 없는 근무일은 연회색 막대) */
+  /* 칸 아래 4px 파란 막대 = 식대 (식대 없는 근무일은 연회색 막대) */
   #tab-payroll .cal-day-cell .cal-meal-bar {
     position: absolute; left: 6px; right: 6px; bottom: 4px; height: 4px; margin: 0;
     border-radius: 2px; background: var(--primary); padding: 0; overflow: hidden;
   }
   #tab-payroll .cal-day-cell .cal-meal-bar.none { background: var(--line); }
-  #tab-payroll .cal-day-cell .cal-meal-bar.two {
-    background: transparent; display: flex; gap: 2px;
-  }
-  #tab-payroll .cal-day-cell .cal-meal-bar.two i {
-    display: block; flex: 1; height: 100%; border-radius: 2px; background: var(--primary);
-  }
 
   /* 주마다 요약 줄: "1주 ──────── 5일 · 40h · 식대 5 · 주휴 O" */
   #tab-payroll .cal-week-sum td { border: 0; background: transparent; padding: 0; }
