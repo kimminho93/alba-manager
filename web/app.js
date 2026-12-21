@@ -130,7 +130,8 @@
       breakMinutes: 0,
       off: false,
       meals: null,       // 식대를 직접 고친 날: ['L','D'] 중 체크한 것 / null이면 자동
-      parts: null        // 하루에 나눠 일한 시각 [['10:00','14:00'],...] / 없으면 null
+      parts: null,       // 하루에 나눠 일한 시각 [['10:00','14:00'],...] / 없으면 null
+      draft: null        // 나눠 일한 시각을 아직 저장하지 않은 값 (방금 추가한 추천 시각, 또는 맞지 않는 시각)
     }
   };
 
@@ -461,6 +462,7 @@
       var chip = ev.target.closest('.preset-chip');
       if (!chip) return;
       if (chip.getAttribute('data-off') === 'true') {
+        clearParts();
         state.editor.off = true;
         applyEditorToSelectedDay();
         showToast(tr('선택된 날짜를 휴무로 설정했습니다.'));
@@ -475,7 +477,7 @@
       state.editor.endHour = et.h;
       state.editor.endMin = et.m;
       state.editor.breakMinutes = p.breakMin || 0;
-      state.editor.parts = null;
+      state.editor.parts = state.editor.draft = null;
       state.editor.off = false;
       applyEditorToSelectedDay();
     });
@@ -606,6 +608,7 @@
     state.editor.off = !!sh.off;
     state.editor.meals = Array.isArray(sh.meals) ? sh.meals.slice() : null;
     state.editor.parts = Array.isArray(sh.parts) ? sh.parts : null;
+    state.editor.draft = null;
     renderTimeEditor();
   }
 
@@ -634,6 +637,116 @@
     return o;
   }
 
+  /* ---------- 하루에 나눠 일한 시각 (외출, 오전·오후 근무) ---------- */
+  /* 휴무로 바꿀 때 나눠 적은 목록을 비운다. 휴게는 그대로 둔다(다시 근무일로 되돌려도 사이 시간이 근무로 세어지지 않게) */
+  function clearParts() {
+    state.editor.parts = null;
+    state.editor.draft = null;
+  }
+  function setEditorTimes(start, end) {
+    var a = parseHM(start, 9, 0), b = parseHM(end, 14, 0);
+    state.editor.startHour = a.h; state.editor.startMin = a.m;
+    state.editor.endHour = b.h; state.editor.endMin = b.m;
+  }
+  /* 목록 + 지금 고른 휴게 → 저장할 값. 시각이 안 맞거나, 휴게를 빼면 0시간 이하가 되면 null */
+  function joinedParts(list) {
+    var ed = state.editor, j = E.joinParts(list, ed.parts ? E.extraBreak(ed) : ed.breakMinutes);
+    return j && E.calcShiftHours(j.start, j.end, j.breakMinutes) > 0 ? j : null;
+  }
+  /* 휴무였던 날을 시각을 골라 근무일로 되돌림: 남아 있던 휴게가 빠진다는 것을 알린다 */
+  function wakeDay() {
+    if (state.editor.off && state.editor.breakMinutes) breakKeptToast(state.editor.breakMinutes);
+    state.editor.off = false;
+  }
+  function breakKeptToast(n) {
+    showToast(tr('휴게 {n}분은 그대로 빠져요. 외출 때문에 넣은 거라면 아래 휴게시간에서 [없음]을 눌러 주세요.', { n: n }));
+  }
+  /* 고친 목록을 검사해 맞으면 바로 저장, 안 맞으면 안내만 하고 저장된 값은 그대로 둔다 */
+  function applyParts(list) {
+    if (!list.length) return;
+    var ed = state.editor, extra = ed.parts ? E.extraBreak(ed) : ed.breakMinutes;
+    if (list.length < 2) {
+      var one = list[0];
+      if (!oneOk(one, extra)) { ed.draft = list; renderTimeEditor(); return; }
+      setEditorTimes(one[0], one[1]);
+      ed.breakMinutes = extra; ed.parts = null; ed.draft = null;
+    } else {
+      var j = joinedParts(list);
+      if (!j) { ed.draft = list; renderTimeEditor(); return; }
+      setEditorTimes(j.start, j.end);
+      ed.breakMinutes = j.breakMinutes; ed.parts = j.parts; ed.draft = null;
+    }
+    ed.off = false;
+    applyEditorToSelectedDay();
+  }
+  function addPart() {
+    sortParts();
+    var sh = currentEditorShift(), list = (state.editor.draft || state.editor.parts || [[sh.start, sh.end]]).slice();
+    var lastEnd = parseHM(list[list.length - 1][1], 14, 0), e = lastEnd.h * 60 + lastEnd.m;
+    var a = e + 60, b = e + 240;
+    if (a < 1440 && b > 1440) b = 1440;   // 처음 제안하는 시각은 자정을 넘기지 않게
+    var hm = function (x) { return fmtTime(Math.floor(x / 60) % 24, x % 60); };
+    var next = list.concat([[hm(a), hm(b)]]);
+    if (!draftBad() && !E.joinParts(next, 0)) { showToast(tr('하루 근무는 첫 출근부터 마지막 퇴근까지 24시간을 넘을 수 없어요.')); return; }
+    var brk = state.editor.draft || state.editor.parts ? 0 : state.editor.breakMinutes;
+    state.editor.draft = next;   // 추천 시각은 아직 저장하지 않음: 시각을 고치거나 [완료]를 눌러야 저장
+    renderTimeEditor();
+    if (brk) breakKeptToast(brk);
+  }
+  /* 저장 안 된 목록이 맞지 않는 시각인가 (추천 시각만 떠 있는 것은 아님) */
+  function draftBad() {
+    var ed = state.editor, d = ed.draft;
+    if (!d) return false;
+    return d.length < 2 ? !oneOk(d[0], ed.parts ? E.extraBreak(ed) : ed.breakMinutes) : !joinedParts(d);
+  }
+  /* 한 줄만 남았을 때: 시각이 맞고 휴게를 빼도 근무시간이 남는가 */
+  function oneOk(p, extra) {
+    return !!p && /^\d{1,2}:\d{2}$/.test(p[0]) && /^\d{1,2}:\d{2}$/.test(p[1]) && E.calcShiftHours(p[0], p[1], extra) > 0;
+  }
+  /* 오전 근무를 나중에 적어도 시각 순서로 맞춘다([완료]·창 닫기 때만: 적는 중에 줄이 자리를 바꾸면 엉뚱한 줄을 고치게 됨). 밤을 넘기는 근무(18:00~23:30, 01:00~03:00)는
+     적은 순서가 사이 시간이 더 짧으므로 그대로 둔다 */
+  function sortParts() {
+    var list = state.editor.draft || state.editor.parts;
+    if (!list || list.length < 2 || state.editor.off) return;
+    var sorted = list.slice().sort(function (x, y) { return x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0; });
+    var a = E.joinParts(list, 0), b = E.joinParts(sorted, 0);
+    if (!b || (a && a.breakMinutes <= b.breakMinutes)) return;
+    if (state.editor.draft && a) { state.editor.draft = sorted; renderTimeEditor(); }
+    else applyParts(sorted);
+  }
+  /* [완료]·일괄 적용 전: 추천 시각이 떠 있으면 저장하고, 안 맞는 시각이 남아 있으면 알리고 true */
+  function partsBlocked() {
+    sortParts();
+    if (!state.editor.draft) return false;
+    if (!draftBad()) { applyParts(state.editor.draft); return !!state.editor.draft; }
+    showToast(tr('적은 시각이나 휴게시간이 맞지 않아요. 고친 뒤 눌러 주세요.'), true);
+    return true;
+  }
+  function renderParts(sh) {
+    var list = state.editor.draft || state.editor.parts, box = $('partsList');
+    $('partsBox').hidden = sh.off;
+    $('timePickers').hidden = !!list && !sh.off;
+    $('partsErr').hidden = !draftBad();
+    $('partsHint').textContent = state.editor.draft && !draftBad() ? tr('시각을 고치거나 [완료]를 누르면 저장돼요') : tr('외출했거나 하루에 여러 번 일한 날');
+    box.classList.toggle('one', !!list && list.length < 2);
+    if (!list || sh.off) { box.innerHTML = ''; return; }
+    if (box.children.length !== list.length) {   // 줄 수가 바뀔 때만 다시 그림 (시각을 넣는 중에 커서가 빠지지 않게)
+      box.innerHTML = list.map(function (p, i) {
+        return '<div class="part-row"><b>' + (i + 1) + '</b>' +
+          '<input type="time" data-part="' + i + '" data-k="0" aria-label="' + escHtml(tr('{n}번째 출근 시각', { n: i + 1 })) + '">' +
+          '<span aria-hidden="true">~</span>' +
+          '<input type="time" data-part="' + i + '" data-k="1" aria-label="' + escHtml(tr('{n}번째 퇴근 시각', { n: i + 1 })) + '">' +
+          '<button type="button" class="part-del" data-part-del="' + i + '" aria-label="' + escHtml(tr('{n}번째 근무 지우기', { n: i + 1 })) + '">✕</button></div>';
+      }).join('');
+    }
+    box.querySelectorAll('input').forEach(function (inp) {
+      var v = list[Number(inp.getAttribute('data-part'))][Number(inp.getAttribute('data-k'))];
+      if (v === '24:00') v = '00:00';
+      if (/^\d:/.test(v)) v = '0' + v;
+      if (inp.value !== v) inp.value = v;
+    });
+  }
+
   function mealWords(m) {
     return m.lunch ? tr('점심') : (m.dinner ? tr('저녁') : '');
   }
@@ -655,10 +768,11 @@
     $('mealPick').hidden = !showMeal;
     $('mealLunch').checked = ml.lunch;
     $('mealDinner').checked = ml.dinner;
+    var brk = E.extraBreak(sh);   // 나눠 일한 사이 시간은 휴게로 보이지 않게
     $('mealPickNote').textContent = ml.manual ? tr('직접 고침') : tr('자동');
     $('editorCalcPill').innerHTML = sh.off
       ? '<b>' + tr('휴무 (0시간)') + '</b>'
-      : (sh.start + ' ~ ' + sh.end + (sh.breakMinutes ? ' (-' + tr('{n}분', { n: sh.breakMinutes }) + ')' : '') + ' · <b>' + tr('{n}시간', { n: E.formatNum(sh.hours, 2) }) + '</b>' + mealTag);
+      : (escHtml(sh.parts ? E.shiftRangeText(sh) : sh.start + ' ~ ' + sh.end) + (brk ? ' (-' + tr('{n}분', { n: brk }) + ')' : '') + ' · <b>' + tr('{n}시간', { n: E.formatNum(sh.hours, 2) }) + '</b>' + mealTag);
 
     $('startHourText').textContent = tr('{n}시', { n: pad2(state.editor.startHour) });
     $('startMinText').textContent = tr('{n}분', { n: pad2(state.editor.startMin) });
@@ -678,13 +792,16 @@
       b.classList.toggle('active', Number(b.getAttribute('data-em')) === state.editor.endMin);
     });
     document.querySelectorAll('[data-break-val]').forEach(function (b) {
-      b.classList.toggle('active', Number(b.getAttribute('data-break-val')) === state.editor.breakMinutes);
+      b.classList.toggle('active', Number(b.getAttribute('data-break-val')) === E.extraBreak(state.editor));
     });
+    renderParts(sh);
   }
 
   function applyEditorToSelectedDay() {
     var sh = currentEditorShift();
-    state.dailyShifts[state.selectedDayIdx] = storeShift(sh);
+    var saved = state.dailyShifts[state.selectedDayIdx] = storeShift(sh);
+    state.editor.parts = saved.parts || null;   // 화면의 목록을 저장된 값과 항상 같게
+    if (saved.off) state.editor.draft = null;
     renderTimeEditor();
     editPayroll();
   }
@@ -805,7 +922,7 @@
         if (isWorkNow && isOff) {
           bodyHtml = '<div class="cal-shift-range"><span>' + escHtml(curW.punch.time) + '</span><span class="cal-live">' + tr('근무중') + '</span></div>';
         } else if (!isOff) {
-          bodyHtml = '<div class="cal-shift-range">' + shiftRangeHtml(day.start, day.end) + '</div>';
+          bodyHtml = day.parts ? splitRangeHtml(day.parts) : '<div class="cal-shift-range">' + shiftRangeHtml(day.start, day.end) + '</div>';
         }
         var mealBarHtml = '';
         if (!isOff && r.includeMeal) {
@@ -863,6 +980,13 @@
     return '<span>' + escHtml(x) + '</span><span>' + escHtml(y) + '</span>';
   }
 
+  // 나눠 일한 날: 두 번까지 보이고 더 있으면 +N (날짜를 누르면 모두 보임)
+  function splitRangeHtml(parts) {
+    return '<div class="cal-split" title="' + escHtml(E.shiftRangeText({ parts: parts })) + '">' + parts.slice(0, 2).map(function (p) {
+      return '<div class="cal-shift-range">' + shiftRangeHtml(p[0], p[1]) + '</div>';
+    }).join('') + (parts.length > 2 ? '<div class="cal-more">+' + (parts.length - 2) + '</div>' : '') + '</div>';
+  }
+
   // 달력 칸용 짧은 시각: 09:00 -> 9, 09:30 -> 9:30
   function shortTime(t) {
     var m = /^(\d{1,2}):(\d{2})$/.exec(t || '');
@@ -879,6 +1003,12 @@
   }
   function closeDayModal() {
     if ($('dayModal').hidden) return;
+    sortParts();
+    var bad = draftBad();
+    state.editor.draft = null;   // 추천 시각만 떠 있던 것은 저장하지 않고 닫음
+    if (bad) {   // 안 맞는 시각은 저장되지 않았음을 알림
+      showToast(tr('시각이나 휴게시간이 맞지 않아서 마지막 수정은 저장하지 않았어요.'), true);
+    }
     $('dayModal').hidden = true;
     document.body.classList.remove('modal-open');
     closeAllScrollDropdowns(null);
@@ -1798,7 +1928,7 @@
       var b = ev.target.closest('[data-sh]');
       if (!b) return;
       state.editor.startHour = Number(b.getAttribute('data-sh'));
-      state.editor.off = false;
+      wakeDay();
       closeAllScrollDropdowns(null);
       applyEditorToSelectedDay();
     });
@@ -1807,7 +1937,7 @@
       if (!b) return;
       state.editor.endHour = Number(b.getAttribute('data-eh'));
       if (state.editor.endHour === 24) state.editor.endMin = 0;
-      state.editor.off = false;
+      wakeDay();
       closeAllScrollDropdowns(null);
       applyEditorToSelectedDay();
     });
@@ -1815,7 +1945,7 @@
       var b = ev.target.closest('[data-sm]');
       if (!b) return;
       state.editor.startMin = Number(b.getAttribute('data-sm'));
-      state.editor.off = false;
+      wakeDay();
       closeAllScrollDropdowns(null);
       applyEditorToSelectedDay();
     });
@@ -1824,16 +1954,34 @@
       if (!b) return;
       if (state.editor.endHour === 24) state.editor.endHour = 23;
       state.editor.endMin = Number(b.getAttribute('data-em'));
-      state.editor.off = false;
+      wakeDay();
       closeAllScrollDropdowns(null);
       applyEditorToSelectedDay();
+    });
+
+    // 하루에 나눠 일한 시각: 추가 · 고치기 · 지우기
+    $('btnAddPart').addEventListener('click', addPart);
+    $('partsList').addEventListener('change', function (ev) {
+      var i = ev.target.getAttribute('data-part'), cur = state.editor.draft || state.editor.parts;
+      if (i === null || !cur || !cur[i]) return;
+      var list = cur.map(function (p) { return p.slice(); });
+      list[i][Number(ev.target.getAttribute('data-k'))] = ev.target.value;
+      applyParts(list);
+    });
+    $('partsList').addEventListener('click', function (ev) {
+      var b = ev.target.closest('[data-part-del]'), cur = state.editor.draft || state.editor.parts;
+      if (!b || !cur || cur.length < 2) return;
+      var d = Number(b.getAttribute('data-part-del'));
+      applyParts(cur.filter(function (p, i) { return i !== d; }));
     });
 
     // 휴게시간 칩 선택
     $('breakBtns').addEventListener('click', function (ev) {
       var b = ev.target.closest('[data-break-val]');
       if (!b) return;
-      state.editor.breakMinutes = Number(b.getAttribute('data-break-val'));
+      var brk = Number(b.getAttribute('data-break-val')) + E.partsGap(state.editor.parts), now = currentEditorShift();
+      if (!state.editor.off && E.calcShiftHours(now.start, now.end, brk) <= 0) { showToast(tr('휴게시간이 근무시간보다 길어요.'), true); return; }   // 0시간(휴무)으로 저장되지 않게
+      state.editor.breakMinutes = brk;
       applyEditorToSelectedDay();
     });
 
@@ -1859,11 +2007,13 @@
 
     // 적용 범위 버튼들
     $('btnApplySelectedDay').addEventListener('click', function () {
+      if (partsBlocked()) return;
       applyEditorToSelectedDay();
       closeDayModal();
     });
 
     $('btnApplyWeekday').addEventListener('click', function () {
+      if (partsBlocked()) return;
       var sh = currentEditorShift();
       state.calendar.days.forEach(function (cd, i) {
         if (!cd.isWeekend) {
@@ -1872,10 +2022,11 @@
       });
       editPayroll();
       closeDayModal();
-      showToast(tr('📅 평일(월~금) 전체에 {s} 일괄 적용!', { s: sh.off ? tr('휴무') : (sh.start + '~' + sh.end) }));
+      showToast(tr('📅 평일(월~금) 전체에 {s} 일괄 적용!', { s: sh.off ? tr('휴무') : E.shiftRangeText(sh) }));
     });
 
     $('btnApplyWeekend').addEventListener('click', function () {
+      if (partsBlocked()) return;
       var sh = currentEditorShift();
       state.calendar.days.forEach(function (cd, i) {
         if (cd.isWeekend) {
@@ -1884,10 +2035,11 @@
       });
       editPayroll();
       closeDayModal();
-      showToast(tr('📅 주말(토·일) 전체에 {s} 일괄 적용!', { s: sh.off ? tr('휴무') : (sh.start + '~' + sh.end) }));
+      showToast(tr('📅 주말(토·일) 전체에 {s} 일괄 적용!', { s: sh.off ? tr('휴무') : E.shiftRangeText(sh) }));
     });
 
     $('btnApplySameDow').addEventListener('click', function () {
+      if (partsBlocked()) return;
       var sh = currentEditorShift();
       var targetDow = state.calendar.days[state.selectedDayIdx].dow;
       var dayName = E.dayName(targetDow);
@@ -1898,10 +2050,11 @@
       });
       editPayroll();
       closeDayModal();
-      showToast(tr('📅 이번 달 모든 {w}요일에 {s} 일괄 적용!', { w: dayName, s: sh.off ? tr('휴무') : (sh.start + '~' + sh.end) }));
+      showToast(tr('📅 이번 달 모든 {w}요일에 {s} 일괄 적용!', { w: dayName, s: sh.off ? tr('휴무') : E.shiftRangeText(sh) }));
     });
 
     $('btnSetDayOff').addEventListener('click', function () {
+      clearParts();
       state.editor.off = true;
       applyEditorToSelectedDay();
       var cd = state.calendar.days[state.selectedDayIdx];
@@ -1915,7 +2068,7 @@
       });
       state.editor.off = true;
       state.editor.meals = null;
-      state.editor.parts = null;
+      clearParts();
       editPayroll();
       showToast(tr('📅 이번 달 전체를 휴무(0시간)로 초기화했습니다.'));
     });
@@ -2400,11 +2553,12 @@
       var logTitle = rows.length;
       rows.push(['날짜별 근무 기록']);
       var logHead = rows.length;
-      rows.push(['날짜', '요일', '이름', '출근', '퇴근', '휴게(분)', '근무시간(h)', '식대']);
+      var anySplit = rs.some(function (r) { return r.days.some(function (d) { return !d.off && d.parts; }); });   // 나눠 일한 날이 있는 달만 열을 하나 더
+      rows.push(['날짜', '요일', '이름', '출근', '퇴근', '휴게(분)', '근무시간(h)', '식대'].concat(anySplit ? ['나눠 일한 시각'] : []));
       rs.forEach(function (r) {
         r.days.forEach(function (d) {
           if (d.off) return;
-          rows.push([pm + '-' + pad2(d.date), DOW[d.dayIndex], r.name, d.start, d.end, d.breakMinutes, d.hours, r.includeMeal && d.mealEligible ? mealWords(d.meals) : '']);
+          rows.push([pm + '-' + pad2(d.date), DOW[d.dayIndex], r.name, d.start, d.end, d.breakMinutes, d.hours, r.includeMeal && d.mealEligible ? mealWords(d.meals) : ''].concat(d.parts ? [E.shiftRangeText(d)] : []));
         });
       });
       sheets.push({ name: pm, rows: rows, bold: [0, 1, logTitle, logHead], sortKey: pm });
@@ -2477,7 +2631,8 @@
     if (v === null || v === undefined) return tr('없음');
     if (typeof v === 'object' && !Array.isArray(v) && ('off' in v || 'start' in v)) {
       if (v.off || !v.start || !v.end) return tr('휴무');
-      return v.start + '~' + v.end + (v.breakMinutes ? ' (' + tr('휴게 {n}분', { n: v.breakMinutes }) + ')' : '');
+      var vb = E.extraBreak(v);
+      return E.shiftRangeText(v) + (vb ? ' (' + tr('휴게 {n}분', { n: vb }) + ')' : '');
     }
     if (typeof v === 'number' && v >= 1000) return E.formatWon ? E.formatWon(v) + (E.getLang() === 'en' ? '' : '원') : String(v);
     if (typeof v === 'boolean') return v ? tr('예') : tr('아니오');
@@ -3758,7 +3913,7 @@
       var r = d.result, w = d.worker;
       var sh = r.empty ? null : E.workerShifts(w, r.date.slice(0, 7))[Number(r.date.slice(8)) - 1];
       var hrs = sh && !sh.off ? fmtHM(E.calcShiftHours(sh.start, sh.end, sh.breakMinutes)) : fmtHM(0);
-      return '<div>' + escName(w.name) + ' · ' + (r.held ? tr('확인 필요') : r.empty ? tr('근무 0시간') : escHtml(r.start + '~' + r.end) + ' (' + hrs + ')') + '</div>';
+      return '<div>' + escName(w.name) + ' · ' + (r.held ? tr('확인 필요') : r.empty ? tr('근무 0시간') : escHtml(sh ? E.shiftRangeText(sh) : r.start + '~' + r.end) + ' (' + hrs + ')') + '</div>';
     }).join('');
     var bar = $('punchTimerBar');
     bar.style.animation = 'none'; void bar.offsetWidth;
@@ -3779,7 +3934,7 @@
     var lines = [];
     if (!isIn) {
       var sh = r.empty ? null : E.workerShifts(w, pm)[Number(r.date.slice(8)) - 1];
-      if (sh && !sh.off) lines.push('<div>' + tr('오늘 <b>{h}</b> 일했어요 ({s}~{e})', { h: fmtHM(E.calcShiftHours(sh.start, sh.end, sh.breakMinutes)), s: escHtml(sh.start), e: escHtml(sh.end) }) + '</div>');
+      if (sh && !sh.off) lines.push('<div>' + tr('오늘 <b>{h}</b> 일했어요 ({r})', { h: fmtHM(E.calcShiftHours(sh.start, sh.end, sh.breakMinutes)), r: escHtml(E.shiftRangeText(sh)) }) + '</div>');
     }
     lines.push('<div>' + tr('이번 달 <b>{d}일</b> · 누적 <b>{h}</b>', { d: sum.workDays, h: fmtHM(sum.totalHours) }) + '</div>');
     if (isIn) lines.push('<small>' + tr('오늘 근무는 퇴근을 찍으면 더해져요') + '</small>');

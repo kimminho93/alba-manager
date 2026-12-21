@@ -245,9 +245,33 @@
       out.push([p[0].trim(), p[1].trim()]);
     }
     if (first !== s || prev - first !== (e > s ? e - s : 1440 - s + e)) return null;
-    if (gap > Math.max(0, M.toNumber(breakMinutes, 0))) return null;   // 사이 시간은 모두 휴게에 들어 있어야 함
+    if (gap > (breakMinutes === Infinity ? Infinity : Math.max(0, M.toNumber(breakMinutes, 0)))) return null;   // 사이 시간은 모두 휴게에 들어 있어야 함
     return out;
   }
+
+  /** 나눠 일한 시각들 + 따로 쉰 시간(분) → 저장할 하루 근무 {start,end,breakMinutes,parts}. 겹치거나 24시간이 넘으면 null */
+  function joinParts(parts, extraBreak) {
+    if (!Array.isArray(parts) || parts.length < 2) return null;
+    var a = parts[0], z = parts[parts.length - 1];
+    if (!Array.isArray(a) || !Array.isArray(z)) return null;
+    var clean = cleanParts(parts, a[0], z[1], Infinity);
+    if (!clean) return null;
+    return { start: clean[0][0], end: clean[clean.length - 1][1], breakMinutes: partsGap(clean) + Math.max(0, Math.round(M.toNumber(extraBreak, 0))), parts: clean };
+  }
+  /** 나눠 일한 시각 사이의 빈 시간(분) */
+  function partsGap(parts) {
+    var gap = 0;
+    for (var i = 1; Array.isArray(parts) && i < parts.length; i++) {
+      gap += (((parseTimeMinutes(parts[i][0]) - parseTimeMinutes(parts[i - 1][1])) % 1440) + 1440) % 1440;
+    }
+    return gap;
+  }
+  /** 화면·엑셀에 적는 근무 시각: "10:00~14:00, 17:00~22:00" (나눠 일하지 않은 날은 "10:00~22:00") */
+  function shiftRangeText(s, sep) {
+    return (s.parts || [[s.start, s.end]]).map(function (p) { return p[0] + '~' + p[1]; }).join(sep || ', ');
+  }
+  /** 나눠 일한 사이 시간을 뺀, 따로 쉰 시간(분) */
+  function extraBreak(s) { return Math.max(0, (s.breakMinutes || 0) - partsGap(s.parts)); }
 
   function normalizeShift(s) {
     if (!s || typeof s !== 'object') {
@@ -518,6 +542,7 @@
           off: sh.off || h <= 0,
           start: sh.start,
           end: sh.end,
+          parts: sh.off || h <= 0 ? null : (sh.parts || null),   // 나눠 일한 시각 (없으면 null)
           breakMinutes: sh.breakMinutes,
           hours: M.round2(h),
           mealEligible: mealEligible,
@@ -671,6 +696,10 @@
     minutesToTime: minutesToTime,
     calcShiftHours: calcShiftHours,
     cleanParts: cleanParts,
+    joinParts: joinParts,
+    partsGap: partsGap,
+    shiftRangeText: shiftRangeText,
+    extraBreak: extraBreak,
     buildMonthCalendar: buildMonthCalendar,
     normalizePayrollInput: normalizePayrollInput,
     weeklyAllowanceFor: weeklyAllowanceFor,

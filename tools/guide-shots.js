@@ -121,6 +121,9 @@ async function main() {
         const q = [...document.querySelectorAll('#dayModal button')].find(b => /~/.test(b.textContent)); if (q) q.click();
         await w(120); [...document.querySelectorAll('#dayModal button')].find(b => /완료/.test(b.textContent)).click(); await w(200);
       }
+      // 나눠 일한 날 하나(두 번째 근무일): [＋ 근무 추가]
+      const worked = cells().filter(x => x.querySelector('.cal-shift-range'));
+      if (worked.length > 1) { worked[1].click(); await w(300); $('btnAddPart').click(); await w(200); $('btnApplySelectedDay').click(); await w(200); }
       return 'ok';
     `);
     // 출퇴근: 홍길동·김철수 출근, 이영희는 3시간 전 출근한 것으로 만들어 퇴근 결과를 찍을 수 있게
@@ -155,6 +158,7 @@ async function main() {
     // 4) 근무·급여(달력)
     // 이름 칩·달·줄 돈 보기 아래로 달력이 보이게 달력 머리 근처까지 내린다
     await run(H + `await tab('payroll'); [...document.querySelectorAll('#workerChips button')].find(b => b.textContent.includes('홍길동')).click(); await w(500);
+      document.body.click(); await w(200);   // 이름 메뉴가 달력을 가리지 않게 닫음
       const top = $('pMonthLabel').getBoundingClientRect().top + window.scrollY - 16; window.scrollTo(0, top); await w(200); return 1;`);
     await shot('main');
     // 5) 날짜 창

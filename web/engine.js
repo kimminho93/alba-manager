@@ -344,7 +344,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  var ENGINE_VERSION = '1.7.2';
+  var ENGINE_VERSION = '1.8.0';
 
   /** "10,000원", " 62 " 같은 값을 숫자로 변환. 실패 시 def 반환 */
   function toNumber(v, def) {
@@ -1017,9 +1017,33 @@
       out.push([p[0].trim(), p[1].trim()]);
     }
     if (first !== s || prev - first !== (e > s ? e - s : 1440 - s + e)) return null;
-    if (gap > Math.max(0, M.toNumber(breakMinutes, 0))) return null;   // 사이 시간은 모두 휴게에 들어 있어야 함
+    if (gap > (breakMinutes === Infinity ? Infinity : Math.max(0, M.toNumber(breakMinutes, 0)))) return null;   // 사이 시간은 모두 휴게에 들어 있어야 함
     return out;
   }
+
+  /** 나눠 일한 시각들 + 따로 쉰 시간(분) → 저장할 하루 근무 {start,end,breakMinutes,parts}. 겹치거나 24시간이 넘으면 null */
+  function joinParts(parts, extraBreak) {
+    if (!Array.isArray(parts) || parts.length < 2) return null;
+    var a = parts[0], z = parts[parts.length - 1];
+    if (!Array.isArray(a) || !Array.isArray(z)) return null;
+    var clean = cleanParts(parts, a[0], z[1], Infinity);
+    if (!clean) return null;
+    return { start: clean[0][0], end: clean[clean.length - 1][1], breakMinutes: partsGap(clean) + Math.max(0, Math.round(M.toNumber(extraBreak, 0))), parts: clean };
+  }
+  /** 나눠 일한 시각 사이의 빈 시간(분) */
+  function partsGap(parts) {
+    var gap = 0;
+    for (var i = 1; Array.isArray(parts) && i < parts.length; i++) {
+      gap += (((parseTimeMinutes(parts[i][0]) - parseTimeMinutes(parts[i - 1][1])) % 1440) + 1440) % 1440;
+    }
+    return gap;
+  }
+  /** 화면·엑셀에 적는 근무 시각: "10:00~14:00, 17:00~22:00" (나눠 일하지 않은 날은 "10:00~22:00") */
+  function shiftRangeText(s, sep) {
+    return (s.parts || [[s.start, s.end]]).map(function (p) { return p[0] + '~' + p[1]; }).join(sep || ', ');
+  }
+  /** 나눠 일한 사이 시간을 뺀, 따로 쉰 시간(분) */
+  function extraBreak(s) { return Math.max(0, (s.breakMinutes || 0) - partsGap(s.parts)); }
 
   function normalizeShift(s) {
     if (!s || typeof s !== 'object') {
@@ -1290,6 +1314,7 @@
           off: sh.off || h <= 0,
           start: sh.start,
           end: sh.end,
+          parts: sh.off || h <= 0 ? null : (sh.parts || null),   // 나눠 일한 시각 (없으면 null)
           breakMinutes: sh.breakMinutes,
           hours: M.round2(h),
           mealEligible: mealEligible,
@@ -1443,6 +1468,10 @@
     minutesToTime: minutesToTime,
     calcShiftHours: calcShiftHours,
     cleanParts: cleanParts,
+    joinParts: joinParts,
+    partsGap: partsGap,
+    shiftRangeText: shiftRangeText,
+    extraBreak: extraBreak,
     buildMonthCalendar: buildMonthCalendar,
     normalizePayrollInput: normalizePayrollInput,
     weeklyAllowanceFor: weeklyAllowanceFor,
@@ -2162,12 +2191,27 @@
     return { kind: 'in', date: today, start: rounded, end: '', note: note };
   }
 
+  /* 나눠 일한 목록에서 s0~e0(분)이 들어갈 빈 자리의 번호. 없으면 0 */
+  function gapIndex(parts, s0, e0) {
+    var prevEnd = null;
+    for (var i = 0; i < parts.length; i++) {
+      var a = toMin(parts[i][0]), b = toMin(parts[i][1]);
+      if (prevEnd !== null) {
+        while (a < prevEnd) a += 1440;
+        if (s0 >= prevEnd && e0 <= a) return i;
+      }
+      while (b <= a) b += 1440;
+      prevEnd = b;
+    }
+    return 0;
+  }
+
   function clockOut(worker, open, end) {
     var pm = open.date.slice(0, 7);
     var idx = Number(open.date.slice(8)) - 1;
     var shifts = workerShifts(worker, pm);
     var cur = shifts[idx];
-    var start = open.time, breakMin = 0, merged = false, parts = null;
+    var start = open.time, breakMin = 0, merged = false, parts = null, meals = null;
     var s0 = toMin(start), e0 = toMin(end);
     if (e0 <= s0) e0 += 1440;   // 밤을 넘겨 퇴근
     if (cur && !cur.off && cur.start && cur.end && cur.start !== cur.end) {
@@ -2178,10 +2222,14 @@
         // 같은 날 앞선 근무와 한 칸으로 합침: 사이 시간은 휴게, 겹치면 겹친 만큼은 한 번만 (앞선 근무를 지우지 않음)
         var gap = Math.max(0, Math.max(s0, cs) - Math.min(e0, ce));
         breakMin = (cur.breakMinutes || 0) + gap;
-        if (Array.isArray(cur.parts)) {   // 이미 나눠 적힌 날이면 이번 근무도 이어 붙임
-          if (s0 >= ce) parts = cur.parts.concat([[open.time, end]]);
-          else if (e0 <= cs) parts = [[open.time, end]].concat(cur.parts);
+        var had = Array.isArray(cur.parts) ? cur.parts : [[cur.start, cur.end]];   // 나눠 일한 시각도 같이 남김 (겹치면 합친 값만)
+        if (s0 >= ce) parts = had.concat([[open.time, end]]);
+        else if (e0 <= cs) parts = [[open.time, end]].concat(had);
+        else {   // 나눠 일한 사이(비는 시간) 안에 쏙 들어가는 근무: 끼워 넣고 그만큼 휴게에서 뺀다
+          var at = gapIndex(had, s0, e0);
+          if (at > 0) { parts = had.slice(0, at).concat([[open.time, end]], had.slice(at)); breakMin = Math.max(0, breakMin - (e0 - s0)); }
         }
+        if (Array.isArray(cur.meals)) meals = cur.meals.slice();   // 사장님이 직접 고친 식대는 그대로
         start = pad2(Math.floor(lo / 60) % 24) + ':' + pad2(lo % 60);
         end = pad2(Math.floor(hi / 60) % 24) + ':' + pad2(hi % 60);
         merged = true;
@@ -2194,6 +2242,7 @@
       shifts[idx] = { off: false, start: start, end: end, breakMinutes: breakMin };
       parts = P.cleanParts(parts, start, end, breakMin);
       if (parts) shifts[idx].parts = parts;
+      if (meals) shifts[idx].meals = meals;
       var s = workerSettings(worker, pm);
       setRecord(worker, pm, {
         wage: s.wage, contractDays: s.contractDays, includeWeekly: s.includeWeekly, includeMeal: s.includeMeal,
@@ -3182,6 +3231,10 @@
       tabColor: 'FF3563F0', hideGrid: true, rowHeights: { 0: 40, 1: 24 } };
   }
 
+  /* 나눠 일한 날은 출근·퇴근 칸에 줄을 나눠 적는다 (k: 0=출근, 1=퇴근) */
+  function partLines(d, k) { return d.parts ? d.parts.map(function (p) { return p[k]; }).join('\n') : (k ? d.end : d.start); }
+  function partHeight(d) { return d.parts ? 6 + 15 * d.parts.length : 0; }
+
   /* ③ 출퇴근 기록: 날짜별 출근/퇴근/근무시간/식대 */
   function payrollAttendanceSheet(r, name) {
     var rows = [];
@@ -3194,6 +3247,7 @@
     rows.push([H('날짜'), H('요일'), H('주차'), H('출근'), H('퇴근'), H('휴게(분)'), H('근무시간(h)'), H('식대'), H('식대(원)'), H('비고')]);
 
     var workDays = 0, totalH = 0, mealDaysN = 0, mealSum = 0;
+    var heights = { 0: 40, 1: 36 };
     (r.days || []).forEach(function (d) {
       var off = d.off || d.hours <= 0;
       var dow = d.dayName || '';
@@ -3206,12 +3260,13 @@
       if (!off) { workDays++; totalH += d.hours; }
       var mc = meal ? (d.mealCount || 1) : 0;
       if (mc) { mealDaysN += mc; mealSum += mc * r.mealAmount; }
+      if (!off && d.parts) heights[rows.length] = partHeight(d);
       rows.push([
         S(dateStyle, d.dateStr ? md(d.dateStr) : (d.date ? t('{n}일', { n: d.date }) : '')),
         S(dateStyle, dow),
         S(off ? 'cOff' : 'cText', t('{n}주차', { n: d.week })),
-        S(off ? 'cOff' : 'cText', off ? '-' : d.start),
-        S(off ? 'cOff' : 'cText', off ? '-' : d.end),
+        S(off ? 'cOff' : 'cText', off ? '-' : partLines(d, 0)),
+        S(off ? 'cOff' : 'cText', off ? '-' : partLines(d, 1)),
         off ? S('cOff', '-') : S('cText', d.breakMinutes || 0),
         off ? S('cOff', '-') : S('hours', d.hours),
         r.includeMeal ? (meal ? S('okC', mealLabel(d) || t('지급됨')) : S(off ? 'cOff' : 'cText', '-')) : S(off ? 'cOff' : 'cText', t('미포함')),
@@ -3224,7 +3279,7 @@
       S('moneyCBold', r.includeMeal ? mealSum : 0), S('tot', '')]);
 
     return { name: name || t('출퇴근 기록'), rows: rows, colWidths: [10, 8, 9, 10, 10, 10, 13, 11, 12, 30], merges: merges,
-      tabColor: 'FF10915A', freezeRows: 4, landscape: false, rowHeights: { 0: 40, 1: 36 } };
+      tabColor: 'FF10915A', freezeRows: 4, landscape: false, rowHeights: heights };
   }
 
   /* ④ 주차별 요약: 약속 출근일수 · 출근일수 · 주휴 판정 */
@@ -3320,12 +3375,14 @@
 
     add([S('gHead', '직원명'), S('gHead', '')].concat(names), 18);
     list[0].calendar.days.forEach(function (cd) {
+      var lines = 1;   // 나눠 일한 사람이 있는 날은 그 줄만 높인다
       var ds = cd.dow === 6 ? 'gSun' : (cd.dow === 5 ? 'gSat' : 'gDay');
       add([S(ds, cd.dateStr), S(ds, cd.dayName)].concat(list.map(function (r, i) {
         var d = byDate[i][cd.date];
         if (!d || d.off || d.hours <= 0) return S('gCell', '-');
-        return S(r.includeMeal && d.mealEligible ? 'gMeal' : 'gCell', d.start + '~' + d.end);
-      })), 15.75);
+        if (d.parts) lines = Math.max(lines, d.parts.length);
+        return S(r.includeMeal && d.mealEligible ? 'gMeal' : 'gCell', (d.parts || [[d.start, d.end]]).map(function (p) { return p[0] + '~' + p[1]; }).join('\n'));
+      })), 15.75 * lines);
     });
     add([S('gCell', ''), S('gCell', '')].concat(names), 18);
 
@@ -3357,7 +3414,7 @@
 
   /* 알바생 본인용: 근무시간 · 식대 · 출근일자만 (시급·급여·세금은 넣지 않음) */
   function personalSheet(list, name) {
-    var COLS = 6, rows = [], merges = ['A1:F1', 'A2:F2'];
+    var COLS = 6, rows = [], merges = ['A1:F1', 'A2:F2'], heights = { 0: 40 };
     var who = list[0].name;
     rows.push([S('band', t('내 근무 기록  ·  {n}', { n: who }))].concat(fill(COLS - 1, 'band')));
     rows.push([S('sub', '출근한 날짜와 근무시간, 식대 지급 횟수입니다.')].concat(fill(COLS - 1, 'sub')));
@@ -3372,8 +3429,9 @@
         if (d.off || !(d.hours > 0)) return;
         var mc = r.includeMeal && d.mealEligible ? (d.mealCount || 1) : 0;
         n++; hrs += d.hours; meals += mc;
+        if (d.parts) heights[rows.length] = partHeight(d);
         rows.push([S('cText', d.dateStr ? md(d.dateStr) : (d.date ? t('{n}일', { n: d.date }) : '')), S('cText', d.dayName || ''),
-          S('cText', d.start), S('cText', d.end), S('hours', d.hours),
+          S('cText', partLines(d, 0)), S('cText', partLines(d, 1)), S('hours', d.hours),
           mc ? S('okC', mealLabel(d) || t('지급됨')) : S('cText', '-')]);
       });
       if (!n) {
@@ -3384,7 +3442,7 @@
       rows.push([S('tot', '합계'), S('tot', t('{n}일 출근', { n: n })), S('tot', ''), S('tot', ''), S('hoursTot', M.round2(n ? hrs : r.totalHours)),
         S('tot', r.includeMeal ? t('{n}회', { n: mealTot }) : '-')]);
     });
-    return { name: name || t('내 근무 기록'), rows: rows, colWidths: [13, 8, 10, 10, 14, 14], merges: merges, tabColor: 'FF10915A', hideGrid: true, rowHeights: { 0: 40 } };
+    return { name: name || t('내 근무 기록'), rows: rows, colWidths: [13, 8, 10, 10, 14, 14], merges: merges, tabColor: 'FF10915A', hideGrid: true, rowHeights: heights };
   }
 
   function payrollPersonalXlsx(results) {
@@ -3783,4 +3841,4 @@
 });
 
 /* ===== 버전 (package.json 의 version) ===== */
-;(typeof window !== 'undefined' ? window : globalThis).ALBA_VERSION = '1.7.2';
+;(typeof window !== 'undefined' ? window : globalThis).ALBA_VERSION = '1.8.0';

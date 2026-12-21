@@ -494,12 +494,27 @@
     return { kind: 'in', date: today, start: rounded, end: '', note: note };
   }
 
+  /* 나눠 일한 목록에서 s0~e0(분)이 들어갈 빈 자리의 번호. 없으면 0 */
+  function gapIndex(parts, s0, e0) {
+    var prevEnd = null;
+    for (var i = 0; i < parts.length; i++) {
+      var a = toMin(parts[i][0]), b = toMin(parts[i][1]);
+      if (prevEnd !== null) {
+        while (a < prevEnd) a += 1440;
+        if (s0 >= prevEnd && e0 <= a) return i;
+      }
+      while (b <= a) b += 1440;
+      prevEnd = b;
+    }
+    return 0;
+  }
+
   function clockOut(worker, open, end) {
     var pm = open.date.slice(0, 7);
     var idx = Number(open.date.slice(8)) - 1;
     var shifts = workerShifts(worker, pm);
     var cur = shifts[idx];
-    var start = open.time, breakMin = 0, merged = false, parts = null;
+    var start = open.time, breakMin = 0, merged = false, parts = null, meals = null;
     var s0 = toMin(start), e0 = toMin(end);
     if (e0 <= s0) e0 += 1440;   // 밤을 넘겨 퇴근
     if (cur && !cur.off && cur.start && cur.end && cur.start !== cur.end) {
@@ -510,10 +525,14 @@
         // 같은 날 앞선 근무와 한 칸으로 합침: 사이 시간은 휴게, 겹치면 겹친 만큼은 한 번만 (앞선 근무를 지우지 않음)
         var gap = Math.max(0, Math.max(s0, cs) - Math.min(e0, ce));
         breakMin = (cur.breakMinutes || 0) + gap;
-        if (Array.isArray(cur.parts)) {   // 이미 나눠 적힌 날이면 이번 근무도 이어 붙임
-          if (s0 >= ce) parts = cur.parts.concat([[open.time, end]]);
-          else if (e0 <= cs) parts = [[open.time, end]].concat(cur.parts);
+        var had = Array.isArray(cur.parts) ? cur.parts : [[cur.start, cur.end]];   // 나눠 일한 시각도 같이 남김 (겹치면 합친 값만)
+        if (s0 >= ce) parts = had.concat([[open.time, end]]);
+        else if (e0 <= cs) parts = [[open.time, end]].concat(had);
+        else {   // 나눠 일한 사이(비는 시간) 안에 쏙 들어가는 근무: 끼워 넣고 그만큼 휴게에서 뺀다
+          var at = gapIndex(had, s0, e0);
+          if (at > 0) { parts = had.slice(0, at).concat([[open.time, end]], had.slice(at)); breakMin = Math.max(0, breakMin - (e0 - s0)); }
         }
+        if (Array.isArray(cur.meals)) meals = cur.meals.slice();   // 사장님이 직접 고친 식대는 그대로
         start = pad2(Math.floor(lo / 60) % 24) + ':' + pad2(lo % 60);
         end = pad2(Math.floor(hi / 60) % 24) + ':' + pad2(hi % 60);
         merged = true;
@@ -526,6 +545,7 @@
       shifts[idx] = { off: false, start: start, end: end, breakMinutes: breakMin };
       parts = P.cleanParts(parts, start, end, breakMin);
       if (parts) shifts[idx].parts = parts;
+      if (meals) shifts[idx].meals = meals;
       var s = workerSettings(worker, pm);
       setRecord(worker, pm, {
         wage: s.wage, contractDays: s.contractDays, includeWeekly: s.includeWeekly, includeMeal: s.includeMeal,

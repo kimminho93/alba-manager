@@ -1290,7 +1290,29 @@ test('나눠 일한 시각(parts): 합친 값과 맞을 때만 지키고, 급여
   const again = (d, h1, h2) => { const w = keep(d).w; E.applyPunch(w, new Date(2026, 11, 1, h1, 0)); E.applyPunch(w, new Date(2026, 11, 1, h2, 0)); return E.workerShifts(w, '2026-12')[0]; };
   const early = { off: false, start: '08:00', end: '16:00', breakMinutes: 180, parts: [['08:00', '10:00'], ['13:00', '16:00']] };
   assert.deepStrictEqual(again(early, 18, 20), { off: false, start: '08:00', end: '20:00', breakMinutes: 300, parts: [['08:00', '10:00'], ['13:00', '16:00'], ['18:00', '20:00']] });
-  assert.strictEqual(again({ off: false, start: '08:00', end: '10:00', breakMinutes: 0 }, 13, 16).parts, undefined);
+  // 처음 나눠 일한 날: 두 번 다 남고, 직접 고친 식대도 그대로
+  assert.deepStrictEqual(again({ off: false, start: '08:00', end: '10:00', breakMinutes: 0, meals: [] }, 13, 16),
+    { off: false, start: '08:00', end: '16:00', breakMinutes: 180, meals: [], parts: [['08:00', '10:00'], ['13:00', '16:00']] });
+  // 비는 시간 안에 들어가는 근무(늦게 넣은 퇴근 확인 등)는 끼워 넣고 시간도 더함
+  assert.deepStrictEqual(again(day(), 15, 16), day({ breakMinutes: 120, parts: [['10:00', '14:00'], ['15:00', '16:00'], ['17:00', '22:00']] }));
+  // 겹치는 근무는 합친 값만
+  assert.strictEqual(again(day(), 21, 23).parts, undefined);
+});
+
+test('나눠 일한 시각: 목록 → 저장값, 글자, 엑셀', () => {
+  assert.deepStrictEqual(E.joinParts([['10:00', '14:00'], ['17:00', '22:00']], 30), { start: '10:00', end: '22:00', breakMinutes: 210, parts: [['10:00', '14:00'], ['17:00', '22:00']] });
+  [[['10:00', '18:00'], ['17:00', '22:00']], [['10:00', '14:00'], ['', '22:00']], [['10:00', '14:00']], [['10:00', '14:00'], ['17:00', '11:00']], null].forEach((p) => assert.strictEqual(E.joinParts(p, 0), null));
+  const s = { start: '18:00', end: '03:00', breakMinutes: 100, parts: [['18:00', '23:30'], ['01:00', '03:00']] };
+  assert.strictEqual(E.partsGap(s.parts), 90);
+  assert.strictEqual(E.extraBreak(s), 10);
+  assert.strictEqual(E.extraBreak({ start: '10:00', end: '14:00', breakMinutes: 30 }), 30);
+  assert.strictEqual(E.shiftRangeText(s), '18:00~23:30, 01:00~03:00');
+  assert.strictEqual(E.shiftRangeText({ start: '10:00', end: '14:00' }), '10:00~14:00');
+  const sh = E.emptyShifts('2026-12'); sh[0] = { off: false, start: '10:00', end: '22:00', breakMinutes: 180, parts: [['10:00', '14:00'], ['17:00', '22:00']] };
+  const r = E.calculatePayroll({ name: '가', payMonth: '2026-12', hourlyWage: 10000, mode: 'daily', dailyShifts: sh });
+  assert.strictEqual(r.totalHours, 9); assert.strictEqual(r.workDays, 1);
+  const m = E.payrollRosterSheets([r])[0];
+  assert.strictEqual(m.rows[1][2].v, '10:00~14:00\n17:00~22:00'); assert.strictEqual(m.rowHeights[1], 31.5); assert.strictEqual(m.rowHeights[2], 15.75);
 });
 
 test('버전: 엔진 번들의 ALBA_VERSION이 package.json 버전과 같다', () => {
