@@ -1981,7 +1981,9 @@
       if (!b) return;
       var brk = Number(b.getAttribute('data-break-val')) + E.partsGap(state.editor.parts), now = currentEditorShift();
       if (!state.editor.off && E.calcShiftHours(now.start, now.end, brk) <= 0) { showToast(tr('휴게시간이 근무시간보다 길어요.'), true); return; }   // 0시간(휴무)으로 저장되지 않게
+      var wasBad = draftBad();
       state.editor.breakMinutes = brk;
+      if (wasBad && !draftBad()) { applyParts(state.editor.draft); return; }   // 휴게를 고쳐 오류가 풀렸으면 화면에 보이는 시각까지 함께 저장
       applyEditorToSelectedDay();
     });
 
