@@ -19,7 +19,7 @@ function cellRef(range) {
 function writeAt(t, range, values) {
   const { r, c } = cellRef(range);
   values.forEach((row, k) => {
-    if (c === 0 && !/!A\d+:[B-Z]/.test(range) && !/!A\d+:A/.test(range)) { t.rows[r + k] = row; return; }
+    // 진짜 시트처럼 보낸 칸만 덮어씀 (짧은 줄을 써도 오른쪽 칸은 남음)
     const cur = (t.rows[r + k] || []).slice();
     row.forEach((v, j) => { cur[c + j] = v; });
     t.rows[r + k] = cur;
@@ -148,9 +148,11 @@ function makeGoogle() {
       if (lm) { const t = tab(lm[1]); return res(200, { values: t ? t.rows.slice(1) : [] }); }
       const sm = /^\/values\/(.+)!A2$/.exec(decodeURIComponent(rest));
       if (sm) { const t = tab(sm[1]); g.stampReads = (g.stampReads || 0) + 1; return res(200, t && t.rows[1] ? { values: [[t.rows[1][0]]] } : {}); }
-      const vm = /^\/values\/(.+)!A1:A300$/.exec(rest);
+      const vm = /^\/values\/(.+)!A1:B300$/.exec(rest);
       if (vm) g.fullReads = (g.fullReads || 0) + 1;
       if (vm) { const t = tab(vm[1]); return res(200, { values: t ? t.rows : [] }); }
+      const rg = /^\/values\/(.+![A-Z]+\d+:[A-Z]+\d+)$/.exec(decodeURIComponent(rest.split('?')[0]));   // 네모 범위 읽기 (예: 기기!A4:E43)
+      if (rg && (opt.method || 'GET') === 'GET') { const t = tab(rg[1].split('!')[0]); return t ? res(200, { values: readAt(t, rg[1]) }) : res(400, {}); }
       const og = /^\/values\/(.+)!([A-Z]+)(\d+):([A-Z]+)$/.exec(decodeURIComponent(rest.split('?')[0]));   // 열 끝까지 (예: A1:A)
       if (og && (opt.method || 'GET') === 'GET') {
         const t = tab(og[1]);
@@ -200,13 +202,14 @@ function makeDevice(google, opts) {
     requestToken: async mode => {
       if (dev.tokenFail) throw new Error(mode === 'silent' ? 'interaction_required' : 'popup_closed');
       dev.tokens++;
-      return { token: 'tok' + dev.tokens, expiresIn: 3600 };
+      return { token: 'tok' + dev.tokens, expiresIn: opts.tokenSec || 3600 };
     },
     revoke: () => { dev.revoked = true; },
     setTimeout: (f, ms) => { timers.push({ f, ms }); return timers.length; },
     clearTimeout: () => {}
   };
-  dev.cloud = create(deps);
+  if (opts.format) deps.format = opts.format;   // 저장 형식 번호가 다른 버전 흉내
+  dev.cloud = (opts.create || create)(deps);
   dev.timers = timers;
   dev.clock = clock;
   dev.store = store;
@@ -214,7 +217,8 @@ function makeDevice(google, opts) {
     getAdminPin: () => dev.pin || '',
     getData: () => JSON.parse(JSON.stringify(dev.data)),
     getTables: () => tablesFor(dev.data),
-    applyData: d => { dev.data = JSON.parse(JSON.stringify(d)); },
+    applyData: d => { d = JSON.parse(JSON.stringify(d)); dev.data = opts.normalize ? opts.normalize(d) : d; },
+    build: opts.build || '', deviceGuess: opts.guess || '',
     replayPunchLog: (rows, afterMs) => { dev.replayed = { rows, afterMs }; },
     confirm: () => dev.confirmAnswer,
     onStatus: s => { dev.statuses.push(s.kind); dev.lastStatus = s; }

@@ -344,7 +344,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  var ENGINE_VERSION = '1.7.1';
+  var ENGINE_VERSION = '1.7.2';
 
   /** "10,000원", " 62 " 같은 값을 숫자로 변환. 실패 시 def 반환 */
   function toNumber(v, def) {
@@ -1733,6 +1733,34 @@
   }
   var CODE_RE = /^[A-Z0-9]{6,16}$/;
 
+  /* ---------- 모르는 칸 지키기 ----------
+   * 더 새로운 버전이 추가한 칸을 이 버전이 읽고 다시 저장해도 지우지 않고 그대로 들고 있는다(쓰지는 않음).
+   * known: 이 버전이 아는 칸(예전 이름 포함). 아는 칸은 지금처럼 검사한 값만 쓰고, 틀린 값이면 버린다. */
+  var EXTRA_KEY = /^[A-Za-z][A-Za-z0-9]{0,29}$/, EXTRA_MAX = 20, EXTRA_LEN = 100000;
+  function known(list) { var o = Object.create(null); (list + ' constructor prototype').split(' ').forEach(function (k) { o[k] = true; }); return o; }
+  var SHIFT_KEYS = known('off start end breakMinutes meals parts');
+  var RECORD_KEYS = known('wage hourlyWage contractDays includeWeekly includeMeal mealMinHours mealAmount tax dailyShifts weekExcuse weekHours mode name payMonth');
+  var WORKER_KEYS = known('id code name contractDays wage months password defaults punch pendingDone pending health lastTs lastKind');
+  var SETTING_KEYS = known('minWage rates mealTimes punchUnit punchInMode punchOutMode punchGraceIn punchGraceOut autoOutTime healthWarnDays bank');
+  function keepUnknown(out, raw, keys, max) {   // max: 칸 하나의 최대 글자 수 (맨 위 묶음은 목록일 수 있어 크게)
+    if (!isObj(raw)) return out;
+    var n = 0;
+    Object.keys(raw).forEach(function (k) {
+      if (keys[k] || !EXTRA_KEY.test(k) || k in out || n >= EXTRA_MAX) return;
+      var j;
+      try { j = JSON.stringify(raw[k]); } catch (e) { return; }
+      if (j === undefined || j === 'null' || j.length > (max || EXTRA_LEN) || j.indexOf('__proto__') >= 0) return;
+      out[k] = JSON.parse(j);
+      n++;
+    });
+    return out;
+  }
+  function keepRecord(rec, raw) {
+    var days = isObj(raw) && Array.isArray(raw.dailyShifts) ? raw.dailyShifts : [];
+    rec.dailyShifts.forEach(function (s, i) { keepUnknown(s, days[i], SHIFT_KEYS); });
+    return keepUnknown(rec, raw, RECORD_KEYS);
+  }
+
   /* 한 달 기록 정리 (payroll 엔진의 입력 검사를 그대로 활용) */
   function normalizeRecord(raw, payMonth) {
     raw = isObj(raw) ? raw : {};
@@ -1812,7 +1840,7 @@
       if (isObj(raw.months)) {
         Object.keys(raw.months).forEach(function (k) {
           if (!MONTH_RE.test(k)) return;
-          try { months[k] = normalizeRecord(raw.months[k], k); } catch (e) { /* 깨진 달은 건너뜀 */ }
+          try { months[k] = keepRecord(normalizeRecord(raw.months[k], k), raw.months[k]); } catch (e) { /* 깨진 달은 건너뜀 */ }
         });
       }
       var cd = Math.min(7, Math.max(1, Math.round(Number(raw.contractDays) || DEFAULT_SETTINGS.contractDays)));
@@ -1832,6 +1860,7 @@
       var hc = cleanHealth(raw.health);
       if (hc) item.health = hc;
       if (typeof raw.lastTs === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw.lastTs)) { item.lastTs = raw.lastTs; if ((typeof raw.lastKind === 'string' && /^(in|out|auto)$/.test(raw.lastKind))) item.lastKind = raw.lastKind; }
+      keepUnknown(item, raw, WORKER_KEYS);
       out.push(item);
     });
     return out;
@@ -2406,6 +2435,13 @@
     var rec = normalizeRecord(raw, payMonth);
     worker.months = worker.months || {};
     var prev = worker.months[payMonth];
+    if (isObj(prev)) {   // 이 버전이 모르는 칸: 고치지 않은 날과 달 설정의 것은 그대로 둠
+      keepUnknown(rec, prev, RECORD_KEYS);
+      rec.dailyShifts.forEach(function (s, i) {
+        var o = (prev.dailyShifts || [])[i];
+        if (isObj(o) && Object.keys(SHIFT_KEYS).every(function (k) { return JSON.stringify(s[k]) === JSON.stringify(o[k]); })) keepUnknown(s, o, SHIFT_KEYS);
+      });
+    }
     worker.months[payMonth] = rec;
     var later = Object.keys(worker.months).filter(function (k) { return k > payMonth; });
     if (!later.length) {
@@ -2452,7 +2488,7 @@
     })();
     raw = isObj(raw) ? raw : {};
     var mw = Math.round(Number(raw.minWage));
-    return {
+    return keepUnknown({
       minWage: isFinite(mw) && mw > 0 && mw < 1000000 ? mw : DEFAULT_MIN_WAGE,
       rates: P.sanitizeRates(raw.rates),
       mealTimes: P.sanitizeMealTimes(raw.mealTimes),
@@ -2464,12 +2500,15 @@
       autoOutTime: cleanAutoOut((raw || {}).autoOutTime),
       healthWarnDays: cleanWarnDays(raw.healthWarnDays),
       bank: cleanBank(raw.bank)
-    };
+    }, raw, SETTING_KEYS);
   }
 
   return {
     DEFAULT_MIN_WAGE: DEFAULT_MIN_WAGE,
     sanitizeSettings: sanitizeSettings,
+    keepUnknown: keepUnknown,
+    knownKeys: known,
+    SETTING_KEYS: SETTING_KEYS,
     cleanHealth: cleanHealth,
     healthYearEnd: function (s) { return validYmd(s) ? yearEnd(s) : ''; },
     renewHealthExpire: renewHealthExpire,
@@ -3744,4 +3783,4 @@
 });
 
 /* ===== 버전 (package.json 의 version) ===== */
-;(typeof window !== 'undefined' ? window : globalThis).ALBA_VERSION = '1.7.1';
+;(typeof window !== 'undefined' ? window : globalThis).ALBA_VERSION = '1.7.2';

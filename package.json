@@ -1,14 +1,14 @@
 {
   "name": "alba-manager",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "description": "1초 알바 급여 & 표준 급여명세서 + 매장 위생 점검표 (서버 없이 100% 브라우저 동작)",
   "private": true,
   "scripts": {
     "build": "node tools/build.js",
     "start": "node server/app.js",
     "web": "node server/app.js --static",
-    "test": "node tests/test_main.js && node tests/test_cloud.js && node tests/test_server.js && node tests/test_stress.js 3 && node tests/test_punch_fuzz.js 50 && node tests/test_single.js 20",
-    "stress": "node tests/test_stress.js 30 && node tests/test_punch_fuzz.js 1000 && node tests/test_single.js 300",
+    "test": "node tests/test_main.js && node tests/test_cloud.js && node tests/test_server.js && node tests/test_stress.js 3 && node tests/test_punch_fuzz.js 50 && node tests/test_single.js 20 && node tests/test_versions.js 20",
+    "stress": "node tests/test_stress.js 30 && node tests/test_punch_fuzz.js 1000 && node tests/test_single.js 300 && node tests/test_versions.js 300",
     "clean": "node tools/build.js --clean",
     "collab": "node tools/collab/server.js"
   }

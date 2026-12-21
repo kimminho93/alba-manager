@@ -95,6 +95,27 @@
   var CHUNK = 40000;
   var SAVE_DELAY = 3000;
 
+  /* ---------- 저장 형식 번호: 옛 버전이 새 기록을 망가뜨리지 않게 ----------
+     시트 '데이터' 탭 B2에 "이 기록을 다루려면 필요한 형식 번호"를 적는다(A열만 쓰는 옛 버전은 건드리지 않음).
+     내 번호가 그보다 낮으면 읽어 오지도 저장하지도 않고, 새 버전으로 바뀔 때까지 이 기기에 보관한다.
+     ★ 옛 버전이 읽고 다시 저장하면 값이 사라지거나 계산이 달라지는 저장 모양 변경을 배포할 때는 이 번호를 1 올린다. */
+  var DATA_FORMAT = (deps && deps.format) || 1;
+  function fmtOf(v) { var s = String(v === undefined || v === null ? '' : v).trim(); return /^\d{1,4}$/.test(s) ? Number(s) : 0; }
+  function blocked() { return fmtOf(meta.needFmt) > DATA_FORMAT; }
+  /* 시트를 쓰는 기기(출퇴근 기기)가 아직 나보다 옛 형식인가: 새 형식 요청을 보내면 깎아서 저장하므로, 그 기기가 바뀔 때까지 요청을 들고 있는다
+     (번호가 없는 시트 = 이 기능이 생기기 전 형식 = 1과 같음) */
+  function peerOld() { return Math.max(1, fmtOf(meta.needFmt)) < DATA_FORMAT; }
+  function outdated() { var e = new Error('outdated'); e.outdated = true; return e; }
+  /* 시트에서 본 번호를 기억 (앱을 껐다 켜도 이어서 멈춤) */
+  function seeFmt(v) {
+    var n = fmtOf(v);
+    if (n === fmtOf(meta.needFmt)) return;
+    meta.needFmt = n;
+    writeMeta();
+    if (blocked()) setStatus('outdated', '');
+  }
+  function outdatedText() { return tr('이 기기는 옛 버전이라 구글 저장을 잠시 멈췄어요. 새 버전으로 바뀌면 이어서 저장합니다.'); }
+
   var host = null;
   var meta = readMeta();       // { connected, sheetId, stamp, dirty, lastSaved }
   var token = null, tokenExp = 0;
@@ -118,11 +139,13 @@
   function writeMeta() { deps.storage.set(META_KEY, JSON.stringify(meta)); }
 
   function setStatus(kind, text) {
+    if (kind !== 'off' && blocked()) { kind = 'outdated'; text = outdatedText(); }
     status = { kind: kind, text: text || '', lastSaved: meta.lastSaved || 0, sheetId: meta.sheetId || '', connected: !!meta.connected, notice: notice };
     if (host && host.onStatus) host.onStatus(status);
   }
 
   function friendly(e) {
+    if (e && e.outdated) return outdatedText();
     var m = String((e && e.message) || e || '');
     if (/popup_closed|popup_failed|access_denied/.test(m)) return tr('구글 로그인이 취소되었습니다.');
     if (/interaction_required|login_required|consent_required|immediate_failed/.test(m)) return tr('구글 로그인이 필요합니다.');
@@ -229,9 +252,11 @@
     });
   }
   function pull(mode) {
-    var range = encodeURIComponent(SHEET_DATA + '!A1:A300');
+    var range = encodeURIComponent(SHEET_DATA + '!A1:B300');
     return api('GET', SHEETS + '/' + meta.sheetId + '/values/' + range, undefined, mode).then(function (r) {
-      var rows = (r.values || []).map(function (x) { return x[0] === undefined ? '' : String(x[0]); });
+      seeFmt(r.values && r.values[1] ? r.values[1][1] : '');   // 내용과 번호를 한 번에 읽음
+      if (blocked()) throw outdated();
+      var rows = (r.values || []).map(function (x) { return !x || x[0] === undefined ? '' : String(x[0]); });
       var lineage = String(rows[1] || '').split('|').filter(Boolean);   // 저장 표시|이 저장이 바탕으로 한 이전 저장 표시들…
       var stamp = lineage[0] || '';
       var json = rows.slice(2).join('');
@@ -266,11 +291,16 @@
   var LOST_WRITER = { lost: true };
   function push(mode, force) {
     if (role() === 'requester') return flushRequests();
-    if (force || !meta.stamp || !meta.sheetId) return pushNow(mode);
+    if (!meta.sheetId) return pushNow(mode);
+    if (force || !meta.stamp) {   // 합치지 않고 바로 쓰는 경우에도 형식 번호는 먼저 확인
+      return readHead(mode, 0).then(null, function (e) { if (e && e.status === 400) return null; throw e; })   // 데이터 탭이 없음 → 새로 만듦
+        .then(function () { if (blocked()) throw outdated(); return pushNow(mode); });
+    }
     // 출퇴근 기기는 쓰기 직전에 '아직 내가 지정 기기인지' 확인 (교체됐으면 쓰지 않고 요청 기기로)
     // 미지정 기기도 쓰기 직전에 확인: 그 사이 다른 기기가 출퇴근 기기로 지정됐으면 데이터 탭을 쓰지 않고 요청으로
     var was = role();
     var fence = readHead(mode, 0, true).then(function (h) {
+      if (blocked()) throw outdated();
       if (h.dev) updateDev(h.dev);
       if (role() === 'requester') throw LOST_WRITER;
     }, function (e) { if (was === 'writer') throw e; });
@@ -339,7 +369,7 @@
     // 데이터 탭은 300줄을 한 번에 통째로 씀 (빈 줄까지): 두 기기가 동시에 저장해도 긴 내용의 꼬리가 남아 내용이 섞이지 않게
     var prev = meta.lineage && meta.lineage.length ? meta.lineage : (meta.stamp ? [meta.stamp] : []);
     var lineage = [stamp].concat(prev).slice(0, 40);
-    var dataRows = [['사장님 도우미 데이터 — 이 탭은 앱이 사용하는 저장 공간입니다. 수정하지 마세요.'], [lineage.join('|')]].concat(chunks);
+    var dataRows = [['사장님 도우미 데이터 — 이 탭은 앱이 사용하는 저장 공간입니다. 수정하지 마세요.'], [lineage.join('|'), String(DATA_FORMAT)]].concat(chunks);
     while (dataRows.length < 300) dataRows.push(['']);
     wanted.push({ name: SHEET_DATA, rows: dataRows, bold: [], always: true });
     var wantedNames = {};
@@ -449,6 +479,7 @@
     }).then(function () {
       lastJson = json;
       saveWritten(json);   // 기준은 다음 확인 때 확정 (그사이 다른 기기가 덮어썼다면 내 변경을 다시 합쳐 올림)
+      meta.needFmt = DATA_FORMAT;
       meta.stamp = stamp;
       meta.lineage = lineage;
       meta.dirty = false;
@@ -765,7 +796,7 @@
     var local = JSON.parse(JSON.stringify(dataOut()));
     if (!replace) settleWritten(r);
     var merged = replace ? r.data : mergeData(loadBase(), local, r.data);
-    var lost = !replace && JSON.stringify(merged) !== JSON.stringify(r.data);
+    var lost = !replace && !ceq(merged, r.data);   // 칸이 적힌 순서만 다른 것은 같은 내용 (버전이 다른 기기끼리 서로 계속 다시 저장하는 일 방지)
     toHost(merged);
     lastJson = JSON.stringify(r.data);
     saveBase(JSON.stringify(r.data));
@@ -860,7 +891,7 @@
     var now = deps.now();
     var withDev = mustDev || !(tabMissing.dev && now - tabMissing.dev < 300000);
     var withReq = reqFrom && withDev && !(tabMissing.req && now - tabMissing.req < 300000);
-    var ranges = [SHEET_DATA + '!A2'];
+    var ranges = [SHEET_DATA + '!A2:B2'];
     if (withDev) ranges.push(SHEET_DEV + '!A1:D1');
     if (withReq) ranges.push(SHEET_REQ + '!A' + reqFrom + ':I' + (reqFrom + 199));
     var url = SHEETS + '/' + meta.sheetId + '/values:batchGet?' + ranges.map(function (r) { return 'ranges=' + encodeURIComponent(r); }).join('&');
@@ -868,6 +899,7 @@
       var vr = (r && r.valueRanges) || [];
       var st = vr[0] && vr[0].values && vr[0].values[0] ? String(vr[0].values[0][0] || '').split('|')[0] : '';
       var dv = withDev && vr[1] && vr[1].values && vr[1].values[0] ? vr[1].values[0] : null;
+      seeFmt(vr[0] && vr[0].values && vr[0].values[0] ? vr[0].values[0][1] : '');
       if (withDev) tabMissing.dev = 0;
       if (withReq) tabMissing.req = 0;
       // 앞 50줄부터 읽었는데 하나도 없으면 누가 앞쪽 줄을 지운 것 → 처음부터 다시
@@ -964,7 +996,7 @@
   }
   function tsLocal(ms) { var d = new Date(ms), p = function (n) { return (n < 10 ? '0' : '') + n; }; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()); }
   function flushRequests() {
-    if (!meta.connected || !meta.sheetId) return Promise.resolve(false);
+    if (!meta.connected || !meta.sheetId || blocked() || peerOld()) return Promise.resolve(false);   // 어느 한쪽이 옛 버전이면 요청은 대기열에 보관
     if (flushing) return flushP || Promise.resolve(true);   // 보내는 중이면 그 결과를 기다림
     var q = loadQ().filter(function (x) { return !x.sent; });
     if (!q.length) return Promise.resolve(true);
@@ -1006,8 +1038,16 @@
     var known = Object.create(null);
     (log.applied || []).forEach(function (id) { known[id] = 'a'; });
     (log.rejected || []).forEach(function (x) { if (x && x.id) known[x.id] = x.reason || ''; });
-    var view = withoutLog(clone(remote.data)), left = 0;
-    loadQ().forEach(function (it) {
+    var view = withoutLog(clone(remote.data)), left = 0, list = loadQ();
+    // 정리를 기다리는 동안(멈춤·오프라인 등) 이 기기에서 더 고친 내용: 요청으로 만들어지지 않았으므로 여기서 함께 얹음 (출퇴근 상태 포함)
+    if (meta.dirty && lastSyncedJson()) {
+      var b0 = withoutLog(JSON.parse(lastSyncedJson()));
+      list.forEach(function (it) { var r0 = applyOps(b0, it.ops); if (r0.ok) b0 = r0.data; });
+      list = list.concat(diffOps(b0, clone(host.getData()), [], [], true).map(function (op, i) {   // 하나가 겹쳐도 나머지는 살도록 따로따로
+        return { id: 'local' + i, ops: [op], desc: host.describeOps ? String(host.describeOps([op]) || '') : '' };
+      }));
+    }
+    list.forEach(function (it) {
       if (known[it.id] === 'a') { if (host.onRequest) host.onRequest({ kind: 'applied', item: it }); return; }
       if (known[it.id] !== undefined) { if (host.onRequest) host.onRequest({ kind: 'rejected', item: it, reason: known[it.id] }); return; }
       var r = applyOps(view, it.ops);
@@ -1196,6 +1236,7 @@
     if (!meta.connected || !meta.sheetId) return Promise.resolve(false);
     // 지금도 내가 지정 기기일 때만 해제 (그 사이 다른 기기가 지정됐는데 옛 정보로 지우는 일 방지)
     return readHead('user', 0).then(function (h) {
+      if (blocked()) return false;
       updateDev(h.dev);
       if (role() !== 'writer') return false;
       return undesignate2();
@@ -1207,6 +1248,53 @@
       updateDev({ id: '', name: '', beat: '', ver: '' });
       return true;
     }, function () { return false; });
+  }
+
+  /* ---------- 기기별 버전 ----------
+     '기기' 탭 4줄째부터 기기마다 한 줄: 기기ID | 이름 | 마지막 사용 | 화면 버전 | 저장 형식 번호.
+     (1줄째 A1:D1은 출퇴근 기기 지정 자리. 이 기능이 없는 옛 버전은 줄을 적지 않으므로 목록에 나오지 않음) */
+  var DEV_ROW = 4, DEV_MAX = 40, DEV_HEAD = ['기기ID', '이름', '마지막 사용', '화면 버전', '저장 형식'];
+  var reporting = false;
+  function readDevRows() {
+    return api('GET', SHEETS + '/' + meta.sheetId + '/values/' + encodeURIComponent(SHEET_DEV + '!A' + DEV_ROW + ':E' + (DEV_ROW + DEV_MAX - 1)), undefined, 'silent')
+      .then(function (r) { return (r && r.values) || []; });
+  }
+  function putDev(range, row) {
+    return api('PUT', SHEETS + '/' + meta.sheetId + '/values/' + encodeURIComponent(SHEET_DEV + '!' + range) + '?valueInputOption=RAW', { values: [row] }, 'silent');
+  }
+  function reportDevice(force) {
+    var build = host && host.build ? String(host.build) : '';
+    if (!build || reporting || !meta.connected || !meta.sheetId) return Promise.resolve(false);
+    if (!force && meta.devBuild === build && deps.now() - (meta.devSeen || 0) < 30 * 60000) return Promise.resolve(false);
+    reporting = true;
+    return readDevRows().catch(function (e) {
+      if (!e || e.status !== 400) throw e;
+      return ensureTab(SHEET_DEV, null, 'silent').then(function () { return []; });
+    }).then(function (rows) {
+      var at = -1, free = -1, oldest = 0;
+      for (var i = 0; i < DEV_MAX; i++) {
+        var id = rows[i] ? String(rows[i][0] || '') : '';
+        if (id === myId()) { at = i; break; }
+        if (!id && free < 0) free = i;
+        if (id && String(rows[i][2] || '') < String((rows[oldest] || [])[2] || '')) oldest = i;
+      }
+      if (at < 0) at = free >= 0 ? free : oldest;   // 자리가 없으면 가장 오래 안 쓴 기기 자리를 씀
+      var me = [myId(), myName() || String((host.deviceGuess) || '').slice(0, 30), new Date(deps.now()).toISOString(), build, String(DATA_FORMAT)];
+      var n = DEV_ROW + at;
+      return putDev('A' + n + ':E' + n, me).then(function () { return rows.length ? null : putDev('A' + (DEV_ROW - 1) + ':E' + (DEV_ROW - 1), DEV_HEAD); });
+    }).then(function () {
+      meta.devBuild = build; meta.devSeen = deps.now(); writeMeta();
+      return true;
+    }).catch(function () { return false; /* 버전 표시일 뿐이므로 다음 기회에 다시 */ }).then(function (ok) { reporting = false; return ok; });
+  }
+  /* 설정에서 볼 목록. 실패하면 거절 */
+  function deviceList() {
+    if (!meta.connected || !meta.sheetId) return Promise.reject(new Error('not connected'));
+    return reportDevice(true).then(readDevRows).then(function (rows) {
+      return rows.filter(function (r) { return r && r[0]; }).map(function (r) {
+        return { id: String(r[0]), name: String(r[1] || '').slice(0, 30), seen: Date.parse(r[2]) || 0, build: /^\d{8,14}$/.test(String(r[3])) ? String(r[3]) : '', me: String(r[0]) === myId() };
+      }).sort(function (a, b) { return b.seen - a.seen; });
+    });
   }
 
   /* ---------------- 공개 기능 ---------------- */
@@ -1222,6 +1310,7 @@
     }).then(function () {
       // 이미 다른 기기가 출퇴근 기기로 지정돼 있으면 이 기기는 요청 기기: 시트를 덮어쓰지 않고 받아 오기만
       return readHead('user', 0, true).then(function (h) {
+        if (blocked()) return;   // 아래 pull에서 멈춤
         // 이미 연동돼 있던 기기의 다시 로그인: 역할이 바뀌었으면 updateDev가 저장 못 한 변경을 요청으로 바꾸거나(→요청 기기) 정리를 예약(→미지정)
         if (meta.connected && h.dev) updateDev(h.dev);
         else if (h.dev) meta.dev = { id: String(h.dev.id || ''), name: String(h.dev.name || ''), beat: String(h.dev.beat || ''), ver: String(h.dev.ver || '') };
@@ -1285,7 +1374,7 @@
     if (!deps.available()) { setStatus('off'); return Promise.resolve(); }
     setStatus('saving', tr('구글 시트 확인 중…'));
     return getToken('silent').then(function () {
-      return readHead('silent', 0).then(function (h) { updateDev(h.dev); }, function () {});
+      return readHead('silent', 0).then(function (h) { if (!blocked()) updateDev(h.dev); }, function () {});
     }).then(function () {
       return withSheetRetry(function () { return pull('silent'); }, 'silent');
     }).then(function (remote) {
@@ -1345,6 +1434,9 @@
     // 앞쪽 50줄도 다시 읽음 (처리한 줄은 기록으로 건너뜀): 사람이 시트에서 줄을 지우거나 끼워 넣어 줄이 밀려도 요청을 놓치지 않게
     var cur = Math.max(2, (meta.reqLog && meta.reqLog.cursor ? meta.reqLog.cursor : 2) - 50);
     return readHead('silent', wasWriter ? cur : 0).then(function (h) {
+      reportDevice();
+      if (blocked()) { setStatus('outdated', ''); return null; }
+      if (status.kind === 'outdated') setStatus('saved', '');   // 시트의 번호가 다시 맞음
       if (h.dev) updateDev(h.dev);
       if (meta.settle) return settleIfNeeded('silent').then(function () { return null; });
       if (wasWriter && role() !== 'writer') return loseWriter().then(function () { return null; });
@@ -1355,6 +1447,7 @@
       var st = h.stamp;
       if (!st || st === (meta.stamp || '')) {   // 바뀐 게 없으면 데이터는 안 읽음 (지난번 장부 재생이 실패했으면 그것만 다시)
         if (st) confirmWritten();
+        if (st && fmtOf(meta.needFmt) < DATA_FORMAT) { meta.dirty = true; writeMeta(); schedule(); }   // 새 버전이 된 뒤 처음: 받을 것이 없을 때 시트의 번호를 올려 둠
         var p0 = st && meta.replayStamp ? replayPending() : Promise.resolve();
         if (role() !== 'writer') return p0.then(function () { return null; });
         return p0.then(function () { return processRequests(h); }).then(function () { return heartbeat(); }).then(function () { return null; });
@@ -1382,6 +1475,7 @@
   /* 출퇴근 기록 한 줄씩 '출퇴근기록' 탭 맨 아래에 덧붙임 (연동 중일 때만). 실패하면 거절 → 호출한 쪽이 보관했다가 다시 시도 */
   function appendPunch(rows) {
     if (!meta.connected || !meta.sheetId) return Promise.reject(new Error('not connected'));
+    if (blocked()) return Promise.reject(outdated());   // 앱이 보관했다가 새 버전에서 올림
     if (!rows || !rows.length) return Promise.resolve();
     var url = SHEETS + '/' + meta.sheetId + '/values/' + encodeURIComponent(SHEET_PUNCH + '!A:G') +
       ':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS';
@@ -1390,7 +1484,7 @@
 
   /* 앱에서 알바생/기록을 지우면 시트 '출퇴근기록' 장부에서도 그 사람(codes) 줄을 지운다. codes가 비면 전부 지운다 */
   function purgePunchLog(codes, beforeTs) {
-    if (!meta.connected || !meta.sheetId) return Promise.resolve(false);
+    if (!meta.connected || !meta.sheetId || blocked()) return Promise.resolve(false);
     var rng = SHEET_PUNCH + '!A2:G';
     return api('GET', SHEETS + '/' + meta.sheetId + '/values/' + encodeURIComponent(rng), undefined, 'silent').then(function (res) {
       var rows = (res && res.values) || [];
@@ -1507,6 +1601,8 @@
     applyOps: applyOps,
     designate: designate,
     undesignate: undesignate,
+    deviceList: deviceList,
+    isOutdated: function () { return blocked(); },
     deviceInfo: function () { return deviceInfo(); },
     role: function () { return role(); },
     setDeviceName: function (n) { deps.storage.set(DEVNAME_KEY, String(n || '').trim().slice(0, 30)); },

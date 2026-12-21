@@ -27,11 +27,65 @@
     archive: 'alba.archive.v1',
     store: 'alba.store.v1',
     presets: 'alba.timePresets.v1',
+    extra: 'alba.extra.v1',          // 이 버전이 모르는 묶음(더 새로운 버전이 추가한 것) 보관
     conflicts: 'alba.conflicts.v1'   // 다른 기기와 같은 칸을 동시에 고친 기록 (모든 기기에 공유, 사장님이 고르면 지움)
   };
 
   var SYNC_KEYS = {};
   SYNC_KEYS[KEYS.settings] = SYNC_KEYS[KEYS.workers] = SYNC_KEYS[KEYS.archive] = SYNC_KEYS[KEYS.store] = SYNC_KEYS[KEYS.presets] = SYNC_KEYS[KEYS.conflicts] = true;
+
+  var STORE_KEYS = E.knownKeys('store inspector');
+  var DATA_KEYS = E.knownKeys('conflicts workers roster archive presets store settings reqLog');
+
+  /* ---------- 패치 직전 자동 백업 ----------
+     새 버전으로 처음 열렸을 때, 새 버전이 아무것도 고치기 전에 이 기기의 기록을 그대로 따로 남긴다(최근 3개).
+     기록 저장 공간(localStorage)을 차지하지 않도록 IndexedDB에 둔다. 실패해도 앱은 그대로 쓴다. */
+  var DATA_MAX = 300000;
+  var SNAP_KEEP = 3, SNAP_DAYS = 90, SNAP_BUILD = 'alba.snapBuild';
+  function snapDb(mode, fn) {
+    return new Promise(function (resolve, reject) {
+      var rq = window.indexedDB.open('alba.backup', 1);
+      rq.onupgradeneeded = function () { rq.result.createObjectStore('snaps', { keyPath: 'at' }); };
+      rq.onerror = function () { reject(rq.error); };
+      rq.onblocked = function () { reject(new Error('blocked')); };
+      rq.onsuccess = function () {
+        var db = rq.result, out;
+        try {
+          var tx = db.transaction('snaps', mode);
+          tx.oncomplete = function () { db.close(); resolve(out && out.result); };
+          tx.onerror = tx.onabort = function () { db.close(); reject(tx.error); };
+          out = fn(tx.objectStore('snaps'));
+        } catch (e) { db.close(); reject(e); }
+      };
+    });
+  }
+  function snapList() { return snapDb('readonly', function (s) { return s.getAll(); }).then(function (a) { return (a || []).sort(function (x, y) { return y.at - x.at; }); }); }
+  function snapSave(raw, why, build) {
+    return snapDb('readwrite', function (s) { return s.put({ at: Date.now(), why: why, build: build, raw: raw }); }).then(snapList).then(function (all) {
+      // 되돌리기를 여러 번 해도 패치 전 백업이 밀려나지 않게 따로 셈
+      var up = all.filter(function (x) { return x.why === 'update'; }), re = all.filter(function (x) { return x.why !== 'update'; });
+      return snapDrop(up.slice(SNAP_KEEP).concat(re.slice(1)));
+    });
+  }
+  function snapDrop(list) { return list.length ? snapDb('readwrite', function (s) { list.forEach(function (x) { s.delete(x.at); }); }) : Promise.resolve(); }
+  /* 90일이 지난 백업은 지움 (지운 알바생의 기록이 오래 남지 않게) */
+  function snapExpire() { return snapList().then(function (all) { return snapDrop(all.filter(function (x) { return Date.now() - x.at > SNAP_DAYS * 86400000; })); }); }
+  function snapRaw() {
+    var raw = {};
+    ['workers', 'archive', 'presets', 'store', 'settings', 'extra'].forEach(function (k) { var v = localStorage.getItem(KEYS[k]); if (v) raw[k] = v; });
+    if (!raw.workers && localStorage.getItem(KEYS.roster)) raw.roster = localStorage.getItem(KEYS.roster);
+    return raw;
+  }
+  if (window.indexedDB) setTimeout(function () { snapExpire().catch(function () {}); }, 15000);
+  (function () {
+    try {
+      var el = document.querySelector('script[src*="app.js?v="]'), m = el && /app\.js\?v=(\d+)/.exec(el.getAttribute('src'));
+      if (!m || localStorage.getItem(SNAP_BUILD) === m[1]) return;
+      var was = localStorage.getItem(SNAP_BUILD) || '', raw = snapRaw();
+      localStorage.setItem(SNAP_BUILD, m[1]);
+      if ((raw.workers && raw.workers !== '[]') || raw.roster || raw.archive) snapSave(raw, 'update', was).catch(function (e) { if (window.console) console.warn('자동 백업을 남기지 못함', e); });
+    } catch (e) { /* 저장소를 못 쓰는 환경: 백업 없이 계속 */ }
+  })();
 
   function loadSettings() {
     var st = E.sanitizeSettings(loadJson(KEYS.settings, {}));
@@ -1072,7 +1126,7 @@
     var raw = Object.assign({ minWage: $('sMinWage').value, rates: {}, mealTimes: {} }, punchRaw());
     RATE_KEYS.forEach(function (k) { raw.rates[k] = $('sRate_' + k).value; });
     MEAL_TIME_KEYS.forEach(function (k) { raw.mealTimes[k] = $('sMeal_' + k).value; });
-    state.settings = E.sanitizeSettings(raw);
+    state.settings = E.keepUnknown(E.sanitizeSettings(raw), state.settings, E.SETTING_KEYS);
     saveJson(KEYS.settings, state.settings);
     E.setRates(state.settings.rates);
     E.setMealTimes(state.settings.mealTimes);
@@ -2059,7 +2113,7 @@
     });
     $('btnSettingsReset').addEventListener('click', function () {
       if (!window.confirm(tr('세금·보험료 비율과 최저시급을 처음 값으로 되돌릴까요?'))) return;
-      state.settings = E.sanitizeSettings(punchRaw());   // 출퇴근 끊는 기준은 그대로 둠
+      state.settings = E.keepUnknown(E.sanitizeSettings(punchRaw()), state.settings, E.SETTING_KEYS);   // 출퇴근 끊는 기준은 그대로 둠
       saveJson(KEYS.settings, state.settings);
       applySettings();
       showToast(tr('처음 값으로 되돌렸습니다.'));
@@ -2314,14 +2368,14 @@
   }
 
   function cloudData() {
-    return {
+    return E.keepUnknown({
       conflicts: loadConflicts(),
       workers: state.workers,
       archive: state.archive,
       presets: presetState.list,
       store: loadJson(KEYS.store, {}),
       settings: state.settings
-    };
+    }, loadJson(KEYS.extra, {}), DATA_KEYS, DATA_MAX);   // 더 새로운 버전이 추가한 묶음은 그대로 다시 저장
   }
 
   /* 구글 시트에 사람이 보기 좋게 적을 탭들: 월별(정산 요약 + 날짜별 근무 기록) / 알바생 / 점검 보관함 */
@@ -2382,6 +2436,8 @@
       // 새 형식(workers) 또는 예전 형식(정산 명단 roster)을 받아 알바생별 기록으로 정리
       state.workers = Array.isArray(d.workers) ? E.normalizeWorkers(d.workers) : E.migrateRoster(d.roster);
       state.archive = Array.isArray(d.archive) ? d.archive.filter(function (x) { return x && typeof x === 'object' && !Array.isArray(x); }) : [];
+      var more = E.keepUnknown({}, d, DATA_KEYS, DATA_MAX);
+      if (Object.keys(more).length) saveJson(KEYS.extra, more); else { try { localStorage.removeItem(KEYS.extra); } catch (e) {} }
       if (Array.isArray(d.conflicts)) saveJson(KEYS.conflicts, cleanConflicts(d.conflicts));
       saveWorkers();
       saveJson(KEYS.archive, state.archive);
@@ -2499,7 +2555,10 @@
     var st = C && C.getStatus ? C.getStatus() : null;
     var conn = !!(st && st.connected);
     var cls = 'dev-bar', txt = '';
-    if (info && conn) {
+    if (conn && st.kind === 'outdated') {
+      cls += ' warn';
+      txt = tr('⚠️ 새 버전으로 바뀌는 중이라 구글 저장을 잠시 멈췄어요. 찍은 출퇴근은 이 기기에 보관돼요. 여기를 누르면 바로 바뀝니다.');
+    } else if (info && conn) {
       var dv = info.dev || {};
       if (info.role === 'writer') { cls += ' ok'; txt = tr('✅ 이 기기가 출퇴근 기기예요 ({n})', { n: dv.name || info.myName || '' }); }
       else if (info.role === 'requester') {
@@ -2528,6 +2587,15 @@
       $('btnDevClear').hidden = role !== 'writer';
       if (info && document.activeElement !== $('sDevName') && !$('sDevName').value) $('sDevName').value = info.myName || '';
     }
+  }
+  function onDevBar() { var C = window.AlbaCloud; if (C && C.isOutdated && C.isOutdated()) updateByTap(); }
+  /* 직접 눌러 바꾸기: 새 버전을 실제로 받아 볼 수 있을 때만 새로고침 (인터넷이 끊긴 채 새로고침하면 출퇴근 화면이 사라지므로) */
+  function updateByTap() {
+    update.next = '';
+    Promise.resolve(update.checking).then(checkUpdate).then(function () {
+      if (update.next && navigator.onLine !== false) location.reload();
+      else showToast(tr('아직 새 버전을 받지 못했어요. 인터넷을 확인하고 잠시 뒤 다시 눌러 주세요. 기록은 이 기기에 안전하게 있어요.'), true);
+    });
   }
   function onDevSet() {
     var C = window.AlbaCloud;
@@ -2629,7 +2697,7 @@
       connected = !!(st && st.connected); kind = st ? st.kind : 'off'; clock = fmtClock(st && st.lastSaved);
     }
     var waiting = loadQueue().length;
-    var hasErr = connected && (kind === 'needLogin' || kind === 'error');
+    var hasErr = connected && (kind === 'needLogin' || kind === 'error');   // 옛 버전이라 멈춘 것은 위쪽 줄에서 안내
     if (!hasErr && !waiting) {
       el.hidden = true;
       el.className = 'punch-cloud';
@@ -2658,6 +2726,7 @@
 
     if (!connected && kind !== 'saving') { btn.textContent = tr('구글 저장'); btn.className = 'cloud-btn'; }
     else if (kind === 'saving') { btn.textContent = tr('저장 중…'); btn.className = 'cloud-btn'; }
+    else if (kind === 'outdated') { btn.textContent = tr('저장 멈춤'); btn.className = 'cloud-btn bad'; }
     else if (kind === 'needLogin' || kind === 'error') { btn.textContent = tr('⚠️ 다시 연결'); btn.className = 'cloud-btn bad'; }
     else { btn.textContent = tr('저장됨') + (clock ? ' ' + clock : ''); btn.className = 'cloud-btn ok'; }
     ['pmCloud', 'chkCloud'].forEach(function (cid) {
@@ -2671,15 +2740,17 @@
     if (sc) {
       var scTxt = !connected && kind !== 'saving' ? tr('연결 안 됨')
         : kind === 'saving' ? tr('저장 중…')
+        : kind === 'outdated' ? tr('저장 멈춤')
         : (kind === 'needLogin' || kind === 'error') ? tr('다시 연결')
         : tr('연결됨');
       sc.textContent = scTxt;
-      sc.classList.toggle('warn', kind === 'needLogin' || kind === 'error');
-      sc.classList.toggle('is-ok', connected && kind !== 'needLogin' && kind !== 'error' && kind !== 'saving');
+      sc.classList.toggle('warn', kind === 'needLogin' || kind === 'error' || kind === 'outdated');
+      sc.classList.toggle('is-ok', connected && kind !== 'needLogin' && kind !== 'error' && kind !== 'outdated' && kind !== 'saving');
     }
     var sfc = $('setFootCloud');
     if (sfc) {
       sfc.textContent = !connected ? tr('이 기기에만 저장 중')
+        : kind === 'outdated' ? tr('새 버전으로 바뀌면 이어서 저장')
         : (kind === 'needLogin' || kind === 'error') ? tr('구글 시트 다시 연결 필요')
         : tr('구글 시트 자동 저장 연결됨');
     }
@@ -2695,11 +2766,12 @@
         '<li>' + tr('언제든 연동을 끊을 수 있습니다') + '</li>' +
         '</ul>' +
         '<button type="button" class="btn btn-primary cloud-big" data-cloud="connect"' + (kind === 'saving' ? ' disabled' : '') + '>' + tr('구글 계정으로 연동하기') + '</button>' +
-        (kind === 'error' && st.text ? '<p class="cloud-warn">' + escHtml(st.text) + '</p>' : '');
+        ((kind === 'error' || kind === 'outdated') && st.text ? '<p class="cloud-warn">' + escHtml(st.text) + '</p>' : '');
     } else {
       var head, cls = 'ok';
       if (kind === 'saving') { head = '⏳ ' + escHtml(st.text || tr('저장 중…')); cls = ''; }
       else if (kind === 'needLogin') { head = tr('⚠️ 구글 연결을 다시 해 주세요'); cls = 'bad'; }
+      else if (kind === 'outdated') { head = tr('⚠️ 옛 버전이라 저장을 잠시 멈췄어요'); cls = 'bad'; }
       else if (kind === 'error') { head = tr('⚠️ 저장하지 못했습니다'); cls = 'bad'; }
       else { head = tr('✅ 구글 시트에 자동 저장 중'); }
       html =
@@ -2707,9 +2779,10 @@
         '<p class="cloud-sub">' + (clock ? tr('마지막 저장 {c} · ', { c: clock }) : '') + tr('내용을 바꾸면 몇 초 뒤 자동으로 저장됩니다.') + '</p>' +
         '<p class="cloud-sub">' + tr('시트에는 달마다 탭이 만들어지고, 5년이 지난 달의 탭은 시트에서만 자동으로 정리됩니다. (이 기기의 기록은 지워지지 않습니다)') + '</p>' +
         (st.notice ? '<p class="cloud-warn">' + escHtml(st.notice) + '</p>' : '') +
-        ((kind === 'needLogin' || kind === 'error') && st.text ? '<p class="cloud-warn">' + escHtml(st.text) + '</p>' : '') +
+        ((kind === 'needLogin' || kind === 'error' || kind === 'outdated') && st.text ? '<p class="cloud-warn">' + escHtml(st.text) + '</p>' : '') +
         '<div class="cloud-actions">' +
-        ((kind === 'needLogin' || kind === 'error')
+        (kind === 'outdated' ? '<button type="button" class="btn btn-primary" data-cloud="reload">' + tr('지금 새 버전으로 바꾸기') + '</button>'
+          : (kind === 'needLogin' || kind === 'error')
           ? '<button type="button" class="btn btn-primary" data-cloud="save">' + tr('다시 연결하고 저장하기') + '</button>'
           : '<button type="button" class="btn btn-primary" data-cloud="save">' + tr('지금 저장') + '</button>') +
         '<button type="button" class="btn" data-cloud="open">' + tr('📄 구글 시트 열어보기') + '</button>' +
@@ -2724,7 +2797,8 @@
       '<div class="cloud-actions">' +
       '<button type="button" class="btn" data-cloud="backup-save">' + tr('⬇️ 백업 파일 내려받기') + '</button>' +
       '<button type="button" class="btn" data-cloud="backup-load">' + tr('⬆️ 백업 파일 불러오기') + '</button>' +
-      '</div></div>';
+      '<button type="button" class="btn" data-cloud="snaps">' + tr('패치 전 자동 백업') + '</button>' +
+      '</div><div id="snapBox"></div></div>';
     body.innerHTML = html;
   }
 
@@ -2758,6 +2832,83 @@
     reader.readAsText(file);
   }
 
+  /* 패치 전 자동 백업 목록과 되돌리기 */
+  function snapParse(x) {
+    var d = {};
+    Object.keys(x.raw || {}).forEach(function (k) { try { d[k] = JSON.parse(x.raw[k]); } catch (e) { /* 깨진 묶음은 뺌 */ } });
+    var more = d.extra;
+    delete d.extra;
+    var r = E.parseBackup(JSON.stringify({ app: 'alba-manager', version: 2, data: d }));
+    if (r.ok) E.keepUnknown(r.data, more, DATA_KEYS, DATA_MAX);
+    return r;
+  }
+  function renderSnaps() {
+    var box = $('snapBox');
+    if (!box) return;
+    snapList().then(function (list) {
+      box.innerHTML = '<p class="cloud-sub">' + tr('새 버전으로 바뀔 때마다 그 직전 기록을 이 기기에 자동으로 남깁니다. (최근 3개, 90일까지)') + '</p>' +
+        (list.length ? '<ul class="snap-list">' + list.map(function (x) {
+          var r = snapParse(x);
+          return '<li><span><b>' + escHtml(whenText(x.at)) + '</b>' + escHtml(x.why === 'restore' ? tr('되돌리기 직전') : tr('패치 직전')) +
+            (r.ok ? ' · ' + escHtml(tr('알바생 {n}명', { n: r.counts.workers })) : '') + '</span>' +
+            (r.ok ? '<button type="button" class="btn" data-cloud="snap" data-at="' + Number(x.at) + '">' + tr('되돌리기') + '</button>' : '') + '</li>';
+        }).join('') + '</ul><button type="button" class="btn btn-ghost" data-cloud="snap-clear">' + tr('자동 백업 모두 지우기') + '</button>' : '<p class="cloud-sub">' + tr('아직 남긴 백업이 없어요.') + '</p>');
+    }).catch(function () { box.innerHTML = '<p class="cloud-warn">' + tr('이 브라우저에서는 자동 백업을 쓸 수 없어요.') + '</p>'; });
+  }
+  function whenText(ms) { var d = new Date(ms); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ' '; }
+  function snapRestore(at) {
+    if (isRequester()) { window.alert(tr('되돌리기는 출퇴근 기기로 지정된 매장 기기에서 해 주세요.')); return; }
+    snapList().then(function (list) {
+      var x = list.filter(function (s) { return s.at === at; })[0], r = x && snapParse(x);
+      if (!r || !r.ok) { window.alert(tr('백업을 읽지 못했습니다.')); return; }
+      if (!window.confirm(tr('{t}의 기록으로 되돌립니다.\n\n되돌릴 기록: 알바생 {a}명 · 점검 보관함 {b}일\n지금 화면의 기록: 알바생 {c}명 · 점검 보관함 {d}일\n\n그 뒤에 찍은 출퇴근과 고친 내용은 사라지고, 구글 저장을 쓰면 다른 기기에도 적용됩니다. 지금 기록은 따로 남겨 둡니다.\n계속할까요?',
+        { t: whenText(at).trim(), a: r.counts.workers, b: r.counts.archive, c: state.workers.length, d: state.archive.length }))) return;
+      return snapSave(snapRaw(), 'restore', '').then(function () {
+        cloudApply(r.data);
+        if (window.AlbaCloud) window.AlbaCloud.markDirty();
+        showToast(tr('백업한 기록으로 되돌렸습니다'));
+        renderSnaps();
+      });
+    }).catch(function () { window.alert(tr('지금 기록을 따로 남기지 못해 되돌리지 않았습니다.')); });
+  }
+
+  /* 기기별 버전 (설정 → 출퇴근 기기) */
+  function buildText(b) { var m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})/.exec(b || ''); return m ? tr('{m}월 {d}일 {t} 버전', { m: Number(m[2]), d: Number(m[3]), t: m[4] + ':' + m[5] }) : tr('버전 모름'); }
+  function deviceGuess() {
+    var u = navigator.userAgent || '';
+    return /iPhone/.test(u) ? tr('아이폰') : /iPad|Macintosh.*Mobile/.test(u) ? tr('아이패드') : /Android/.test(u) ? (/Mobile/.test(u) ? tr('안드로이드 폰') : tr('안드로이드 태블릿')) : /Windows/.test(u) ? tr('윈도우 PC') : tr('기기');
+  }
+  function renderVersions() {
+    var C = window.AlbaCloud, box = $('devVers');
+    if (!box || !C || !C.deviceList) return;
+    if (!C.isConnected()) { box.textContent = tr('구글 저장을 켜면 기기별 버전을 볼 수 있어요.'); return; }
+    box.textContent = tr('확인 중…');
+    C.deviceList().then(function (list) {
+      var newest = list.reduce(function (a, x) { return x.build > a ? x.build : a; }, curBuild());
+      box.innerHTML = '<ul class="snap-list">' + list.slice(0, 20).map(function (x) {
+        var ok = x.build && x.build === newest;
+        return '<li><span><b>' + escHtml(x.name || tr('기기')) + (x.me ? ' ' + escHtml(tr('(이 기기)')) : '') + '</b><br>' + escHtml(buildText(x.build)) + ' · ' + escHtml(tr('마지막 사용 {a}', { a: ageText(x.seen ? new Date(x.seen).toISOString() : '') || '-' })) + '</span>' +
+          '<em class="ver-chip' + (ok ? ' ok' : '') + '">' + escHtml(ok ? tr('최신') : tr('옛 버전')) + '</em></li>';
+      }).join('') + '</ul><p class="set-note">' + escHtml(tr('쓰는 기기가 목록에 없으면 아직 옛 버전이에요. 그 기기에서 앱을 닫았다가 다시 열어 주세요.')) + '</p>';
+    }, function () { box.textContent = tr('불러오지 못했습니다'); });
+  }
+
+  /* 동기화 문지기: 2분 넘게 쉬다 깨어난 기기는 시트를 건드리기 전에 새 버전부터 확인한다 */
+  var wake = { last: Date.now(), busy: false };
+  function syncNow() {
+    var C = window.AlbaCloud;
+    if (document.hidden || !C || !C.refresh || wake.busy) return;
+    var now = Date.now(), slept = now - wake.last > 120000;
+    wake.last = now;
+    if (!slept) { C.refresh(); return; }
+    wake.busy = true;
+    Promise.race([checkUpdate(), new Promise(function (r) { setTimeout(r, 4000); })]).then(function () {
+      wake.busy = false;
+      if (saverState.last < now && updateSafeNow(true)) { location.reload(); return; }   // 깨어난 뒤 아직 아무도 안 만졌을 때만
+      C.refresh();
+    });
+  }
+
   function initCloud() {
     var C = window.AlbaCloud;
     if (!C) { ['cloudBtn', 'pmCloud', 'chkCloud', 'btnSetCloud'].forEach(function (cid) { var el = $(cid); if (el) el.hidden = true; }); return; }
@@ -2770,6 +2921,8 @@
       getAdminPin: function () { return getPin(); },
       isBusy: cloudBusy,
       version: E.ENGINE_VERSION || '',
+      build: curBuild(),
+      deviceGuess: deviceGuess(),
       describeOps: describeOps,
       describeFail: function (path) { return tr('그 사이 바뀜') + ' – ' + opText({ path: path, before: null, after: null }).split(':')[0]; },
       onDevice: function () {
@@ -2795,16 +2948,18 @@
       onStatus: function (st) {
         renderCloudUi(st);
         renderDevice();
+        if (st && st.kind === 'outdated' && !update.must) { update.must = true; setTimeout(checkUpdate, 0); }
         if (st && st.kind === 'saved') {
+          update.must = false;
           flushPunchQueue(); retryPurges();
           if (!firstSyncDone) { firstSyncDone = true; runAutoClose(); renderPunch(); renderWorkNow(); }   // 로그인이 풀려 있다 다시 연결돼 처음 동기화된 때
         }
       }
     });
     // 다른 기기(갤럭시·아이패드 등)가 저장한 내용을 30초마다, 화면으로 돌아올 때 받아옴
-    setInterval(function () { if (!document.hidden && C.refresh) C.refresh(); }, 30000);
-    document.addEventListener('visibilitychange', function () { if (!document.hidden && C.refresh) C.refresh(); });
-    window.addEventListener('focus', function () { if (C.refresh) C.refresh(); });
+    setInterval(syncNow, 30000);
+    document.addEventListener('visibilitychange', syncNow);
+    window.addEventListener('focus', syncNow);
     // 화면을 누르는 순간(사용자 동작)에 구글 로그인을 조용히 갱신: 타이머 갱신은 브라우저가 막아서 1시간쯤 뒤 풀리는 문제 대응
     document.addEventListener('click', function (ev) { if (ev && ev.isTrusted && C.renewOnGesture) C.renewOnGesture(); }, true);   // 실제 손가락·마우스 클릭만 (코드가 누른 클릭은 팝업이 막혀 시도만 낭비)
 
@@ -2821,6 +2976,13 @@
       var act = b.getAttribute('data-cloud');
       if (act === 'backup-save') { backupDownload(); return; }
       if (act === 'backup-load') { $('backupFile').click(); return; }
+      if (act === 'snaps') { renderSnaps(); return; }
+      if (act === 'snap') { snapRestore(Number(b.getAttribute('data-at'))); return; }
+      if (act === 'snap-clear') {
+        if (window.confirm(tr('이 기기에 남긴 자동 백업을 모두 지울까요? 지금 기록은 그대로 남습니다.'))) snapList().then(snapDrop).then(renderSnaps, renderSnaps);
+        return;
+      }
+      if (act === 'reload') { updateByTap(); return; }
       if (act === 'connect') {
         C.connect().then(function (ok) { if (ok) { showToast(tr('구글 시트 연동 완료')); adoptSheetPin(); } });
       } else if (act === 'save') {
@@ -3119,27 +3281,29 @@
   /* ---------- 새 버전 자동 적용 ----------
      매장 기기는 며칠씩 켜 두므로, 새 버전이 올라오면 아무도 쓰지 않는 안전한 순간에 스스로 새로고침한다.
      (기록은 모두 이 기기 저장소와 구글 시트에 있어 새로고침해도 사라지지 않음) */
-  var update = { cur: '', next: '', checking: false };
+  var update = { cur: '', next: '', checking: null, must: false, at: 0 };   // must: 이 버전으로는 저장할 수 없음(시트에 더 새로운 형식)
   function curBuild() {
     var s = document.querySelector('script[src*="app.js?v="]');
     var m = s && /app\.js\?v=(\d+)/.exec(s.getAttribute('src'));
     return m ? m[1] : '';
   }
   function checkUpdate() {
-    if (update.checking || !update.cur || !window.fetch || location.protocol === 'file:') return;
-    update.checking = true;
-    fetch('./index.html?nc=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.ok ? r.text() : ''; }).then(function (t) {
+    if (update.checking) return update.checking;
+    if (!update.cur || !window.fetch || location.protocol === 'file:') return Promise.resolve();
+    update.at = Date.now();
+    update.checking = fetch('./index.html?nc=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.ok ? r.text() : ''; }).then(function (t) {
       var m = /app\.js\?v=(\d+)/.exec(t || '');
       if (m && m[1] > update.cur) update.next = m[1];
-    }).catch(function () {}).then(function () { update.checking = false; });
+    }).catch(function () {}).then(function () { update.checking = null; });
+    return update.checking;
   }
-  function updateSafeNow() {
+  function updateSafeNow(woke) {
     if (!update.next) return false;
     var openIds = ['punchPw', 'punchResult', 'adminPin', 'cloudModal', 'sheetBackdrop', 'dayModal', 'healthModal', 'bankModal', 'pinSetup'];
     for (var i = 0; i < openIds.length; i++) { var el = $(openIds[i]); if (el && !el.hidden) return false; }
     var a = document.activeElement;
     if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return false;
-    if (Date.now() - saverState.last < 60000) return false;   // 1분 동안 아무도 안 만졌을 때만
+    if (!woke && Date.now() - saverState.last < (update.must ? 10000 : 60000)) return false;   // 1분(저장이 멈춘 상태면 10초) 동안 아무도 안 만졌을 때만
     var C = window.AlbaCloud, st = C && C.getStatus ? C.getStatus() : null;
     if (st && st.kind === 'saving') return false;
     if (queueBusy || purgeBusy) return false;
@@ -3164,7 +3328,10 @@
     setTimeout(checkUpdate, 60000);
     setInterval(checkUpdate, 10 * 60000);
     document.addEventListener('visibilitychange', function () { if (!document.hidden) checkUpdate(); });
-    setInterval(function () { if (updateSafeNow()) location.reload(); }, 15000);
+    setInterval(function () {
+      if (update.must && !update.next && Date.now() - update.at > 60000) checkUpdate();
+      if (updateSafeNow()) location.reload();
+    }, 15000);
   }
 
   /* ---------- 사용 방법: 바로가기 · 검색 · 모두 펼치기 ---------- */
@@ -4023,7 +4190,7 @@
     var name = typeof st.store === 'string' ? E.cleanText(st.store, 30) : '', owner = typeof st.inspector === 'string' ? E.cleanText(st.inspector, 20) : '';
     if (SAMPLE_STORE[name]) name = '';
     if (SAMPLE_OWNER[owner]) owner = '';
-    return { store: name, inspector: owner };
+    return E.keepUnknown({ store: name, inspector: owner }, st, STORE_KEYS);
   }
   function applyStoreInfo(st, fromCloud) {
     st = cleanStoreInfo(st);
@@ -4044,7 +4211,7 @@
   }
   function initStoreInfo() {
     var save = function () {
-      var st = { store: E.cleanText($('sStoreName').value, 30), inspector: E.cleanText($('sOwnerName').value, 20) };
+      var st = E.keepUnknown({ store: E.cleanText($('sStoreName').value, 30), inspector: E.cleanText($('sOwnerName').value, 20) }, loadJson(KEYS.store, {}), STORE_KEYS);
       saveJson(KEYS.store, st);
       applyStoreInfo(st);
     };
@@ -4144,6 +4311,8 @@
 
     $('btnDevSet').addEventListener('click', onDevSet);
     $('btnDevClear').addEventListener('click', onDevClear);
+    $('btnDevVers').addEventListener('click', renderVersions);
+    $('devBar').addEventListener('click', onDevBar);
     $('sDevName').addEventListener('change', function () { var C = window.AlbaCloud; if (C && C.setDeviceName) C.setDeviceName($('sDevName').value); });
     $('btnPinSave').addEventListener('click', function () {
       var v = $('sAdminPin').value.trim();
@@ -4288,7 +4457,7 @@
   initPunch();
   if (window.AlbaCloud) {
     // 연동된 기기는 시트와 한 번 맞춘 뒤에 자동 퇴근을 판단. 로그인이 풀려 맞추지 못했으면 다시 연결될 때까지 기다림(최대 10분)
-    var syncBlocked = function () { var st = window.AlbaCloud.getStatus ? window.AlbaCloud.getStatus() : null; return !!(st && st.connected && (st.kind === 'needLogin' || st.kind === 'error')); };
+    var syncBlocked = function () { var st = window.AlbaCloud.getStatus ? window.AlbaCloud.getStatus() : null; return !!(st && st.connected && (st.kind === 'needLogin' || st.kind === 'error' || st.kind === 'outdated')); };
     var startAuto = function () { if (!firstSyncDone) { firstSyncDone = true; runAutoClose(); renderPunch(); renderWorkNow(); } };
     setTimeout(function () { if (!syncBlocked()) startAuto(); }, 20000);   // 인터넷이 아주 느려도 20초 뒤엔 판단
     setTimeout(startAuto, 600000);
