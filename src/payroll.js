@@ -219,6 +219,36 @@
     };
   }
 
+  /**
+   * 하루에 여러 번 나눠 일한 시각(parts = [['10:00','14:00'],['17:00','22:00']]) 검사.
+   * 계산 기준은 언제나 합친 값(start·end·breakMinutes)이고 parts는 덧붙인 표시용이다.
+   * 합친 값과 맞지 않으면(예전 버전 기기나 날짜 창에서 시각만 고친 경우 등) null → 부른 쪽이 parts를 버린다.
+   */
+  var PARTS_MAX = 48;
+  function cleanParts(parts, start, end, breakMinutes) {
+    if (!Array.isArray(parts) || parts.length < 2 || parts.length > PARTS_MAX) return null;
+    var s = parseTimeMinutes(start), e = parseTimeMinutes(end);
+    if (s === null || e === null || s === e) return null;
+    var out = [], prev = null, first = 0, gap = 0;
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i];
+      if (!Array.isArray(p) || p.length !== 2) return null;
+      var a = parseTimeMinutes(p[0]), b = parseTimeMinutes(p[1]);
+      if (a === null || b === null || a === b) return null;
+      if (prev === null) first = a;
+      else {
+        while (a < prev) a += 1440;   // 자정을 넘겨 다시 출근
+        gap += a - prev;
+      }
+      while (b <= a) b += 1440;       // 밤을 넘겨 퇴근
+      prev = b;
+      out.push([p[0].trim(), p[1].trim()]);
+    }
+    if (first !== s || prev - first !== (e > s ? e - s : 1440 - s + e)) return null;
+    if (gap > Math.max(0, M.toNumber(breakMinutes, 0))) return null;   // 사이 시간은 모두 휴게에 들어 있어야 함
+    return out;
+  }
+
   function normalizeShift(s) {
     if (!s || typeof s !== 'object') {
       return { off: true, start: '09:00', end: '14:00', breakMinutes: 0 };
@@ -231,6 +261,8 @@
     if (Array.isArray(s.meals)) {
       out.meals = ['L', 'D'].filter(function (k) { return s.meals.indexOf(k) >= 0; });   // 직접 고친 식대(점심 L / 저녁 D)
     }
+    var parts = off ? null : cleanParts(s.parts, start, end, brk);
+    if (parts) out.parts = parts;   // 나눠 일한 시각
     return out;
   }
 
@@ -638,6 +670,7 @@
     parseTimeMinutes: parseTimeMinutes,
     minutesToTime: minutesToTime,
     calcShiftHours: calcShiftHours,
+    cleanParts: cleanParts,
     buildMonthCalendar: buildMonthCalendar,
     normalizePayrollInput: normalizePayrollInput,
     weeklyAllowanceFor: weeklyAllowanceFor,

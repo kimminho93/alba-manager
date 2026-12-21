@@ -3,7 +3,7 @@
  *
  *  알바생 한 명 = { id, name, contractDays, wage, months: { 'YYYY-MM': 월 기록 } }
  *  월 기록       = { wage, contractDays, includeWeekly, includeMeal, mealMinHours, mealAmount, tax,
- *                    dailyShifts:[{off,start,end,breakMinutes}...], weekExcuse:[6개] }
+ *                    dailyShifts:[{off,start,end,breakMinutes,meals?,parts?}...], weekExcuse:[6개] }
  *
  *  - 기록이 없는 달은 "빈 달력"(전부 휴무 0시간)이고, 설정(시급·식대·세금)은 가장 가까운 지난 달 것을 이어받는다.
  *  - 시급을 바꾸면 그 달부터 이후 달에 적용되고, 지난 달 기록은 그대로 둔다.
@@ -86,6 +86,7 @@
       dailyShifts: n.dailyShifts.map(function (s) {
         var o = { off: !!s.off, start: s.start, end: s.end, breakMinutes: s.breakMinutes };
         if (Array.isArray(s.meals)) o.meals = s.meals.slice();
+        if (Array.isArray(s.parts)) o.parts = s.parts;   // 나눠 일한 시각 (payroll 엔진이 검사해 새로 만든 목록)
         return o;
       }),
       weekExcuse: n.weekExcuse.slice(0, 6)
@@ -469,7 +470,7 @@
     var idx = Number(open.date.slice(8)) - 1;
     var shifts = workerShifts(worker, pm);
     var cur = shifts[idx];
-    var start = open.time, breakMin = 0, merged = false;
+    var start = open.time, breakMin = 0, merged = false, parts = null;
     var s0 = toMin(start), e0 = toMin(end);
     if (e0 <= s0) e0 += 1440;   // 밤을 넘겨 퇴근
     if (cur && !cur.off && cur.start && cur.end && cur.start !== cur.end) {
@@ -480,6 +481,10 @@
         // 같은 날 앞선 근무와 한 칸으로 합침: 사이 시간은 휴게, 겹치면 겹친 만큼은 한 번만 (앞선 근무를 지우지 않음)
         var gap = Math.max(0, Math.max(s0, cs) - Math.min(e0, ce));
         breakMin = (cur.breakMinutes || 0) + gap;
+        if (Array.isArray(cur.parts)) {   // 이미 나눠 적힌 날이면 이번 근무도 이어 붙임
+          if (s0 >= ce) parts = cur.parts.concat([[open.time, end]]);
+          else if (e0 <= cs) parts = [[open.time, end]].concat(cur.parts);
+        }
         start = pad2(Math.floor(lo / 60) % 24) + ':' + pad2(lo % 60);
         end = pad2(Math.floor(hi / 60) % 24) + ':' + pad2(hi % 60);
         merged = true;
@@ -490,6 +495,8 @@
     }
     if (idx >= 0 && idx < shifts.length) {
       shifts[idx] = { off: false, start: start, end: end, breakMinutes: breakMin };
+      parts = P.cleanParts(parts, start, end, breakMin);
+      if (parts) shifts[idx].parts = parts;
       var s = workerSettings(worker, pm);
       setRecord(worker, pm, {
         wage: s.wage, contractDays: s.contractDays, includeWeekly: s.includeWeekly, includeMeal: s.includeMeal,

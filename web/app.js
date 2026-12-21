@@ -75,7 +75,8 @@
       endMin: 0,
       breakMinutes: 0,
       off: false,
-      meals: null        // 식대를 직접 고친 날: ['L','D'] 중 체크한 것 / null이면 자동
+      meals: null,       // 식대를 직접 고친 날: ['L','D'] 중 체크한 것 / null이면 자동
+      parts: null        // 하루에 나눠 일한 시각 [['10:00','14:00'],...] / 없으면 null
     }
   };
 
@@ -420,6 +421,7 @@
       state.editor.endHour = et.h;
       state.editor.endMin = et.m;
       state.editor.breakMinutes = p.breakMin || 0;
+      state.editor.parts = null;
       state.editor.off = false;
       applyEditorToSelectedDay();
     });
@@ -549,6 +551,7 @@
     state.editor.breakMinutes = sh.breakMinutes || 0;
     state.editor.off = !!sh.off;
     state.editor.meals = Array.isArray(sh.meals) ? sh.meals.slice() : null;
+    state.editor.parts = Array.isArray(sh.parts) ? sh.parts : null;
     renderTimeEditor();
   }
 
@@ -564,6 +567,7 @@
       hours: hrs
     };
     if (Array.isArray(state.editor.meals)) out.meals = state.editor.meals.slice();
+    if (state.editor.parts) out.parts = state.editor.parts;
     return out;
   }
 
@@ -571,6 +575,8 @@
   function storeShift(sh) {
     var o = { off: sh.off, start: sh.start, end: sh.end, breakMinutes: sh.breakMinutes };
     if (Array.isArray(sh.meals)) o.meals = sh.meals.slice();
+    var parts = sh.off ? null : E.cleanParts(sh.parts, sh.start, sh.end, sh.breakMinutes);   // 시각·휴게를 고쳐 안 맞으면 버림
+    if (parts) o.parts = parts;
     return o;
   }
 
@@ -1855,6 +1861,7 @@
       });
       state.editor.off = true;
       state.editor.meals = null;
+      state.editor.parts = null;
       editPayroll();
       showToast(tr('📅 이번 달 전체를 휴무(0시간)로 초기화했습니다.'));
     });

@@ -1258,6 +1258,41 @@ test('8차 보안: 날짜·출퇴근 칸에 배열이 오면 버리고, 화면 �
   assert.ok(q && q.version === 1);
 });
 
+test('나눠 일한 시각(parts): 합친 값과 맞을 때만 지키고, 급여는 그대로', () => {
+  const day = (x) => Object.assign({ off: false, start: '10:00', end: '22:00', breakMinutes: 180, parts: [['10:00', '14:00'], ['17:00', '22:00']] }, x);
+  const keep = (d) => {
+    const sh = E.emptyShifts('2026-12'); sh[0] = d;
+    const [w] = E.normalizeWorkers([{ name: '가', months: { '2026-12': { wage: 10000, dailyShifts: sh } } }]);
+    return { w, s: E.workerShifts(w, '2026-12')[0] };
+  };
+  assert.deepStrictEqual(keep(day()).s, day());
+  assert.deepStrictEqual(keep(keep(day()).s).s, day());                       // 여러 번 정리해도 같음
+  assert.ok(keep(day({ breakMinutes: 200 })).s.parts);                         // 따로 쉰 시간이 더 있어도 됨
+  // 맞지 않으면 parts만 버리고 합친 값은 그대로
+  [day({ end: '21:00' }), day({ start: '09:00' }), day({ breakMinutes: 0 }), day({ off: true }), day({ parts: 'x' }), day({ parts: [['10:00', '22:00']] }),
+    day({ parts: [['17:00', '22:00'], ['10:00', '14:00']] }), day({ parts: [['10:00', '18:00'], ['17:00', '22:00']] }),
+    day({ parts: [['10:00', '14:00'], ['17:00']] }), day({ parts: [['10:00', '14:00'], null] }), day({ parts: [[10, 14], ['17:00', '22:00']] }),
+    day({ parts: [['10:00', '14:00'], ['17:00', '<b>']] }), day({ parts: Array(60).fill(['10:00', '14:00']) })].forEach((d) => {
+    const s = keep(d).s;
+    assert.strictEqual(s.parts, undefined, JSON.stringify(d));
+    assert.deepStrictEqual([s.off, s.start, s.end, s.breakMinutes], [d.off, d.start, d.end, d.breakMinutes]);
+  });
+  // 밤을 넘기는 날
+  const night = { off: false, start: '18:00', end: '03:00', breakMinutes: 90, parts: [['18:00', '23:30'], ['01:00', '03:00']] };
+  assert.deepStrictEqual(keep(night).s, night);
+  // 급여는 parts가 있든 없든 같음
+  const pay = (d) => { const r = E.calculatePayroll(E.workerPayrollInput(keep(d).w, '2026-12')); return [r.totalHours, r.basePay, r.weeklyAllowance, r.mealAllowance, r.gross, r.net, r.workDays]; };
+  assert.deepStrictEqual(pay(day()), pay(day({ parts: undefined })));
+  // 백업 왕복
+  const b = E.parseBackup(E.buildBackup({ workers: [keep(day()).w], archive: [], presets: [], store: {} }));
+  assert.deepStrictEqual(E.normalizeWorkers(b.data.workers)[0].months['2026-12'].dailyShifts[0], day());
+  // 나눠 적힌 날에 또 출퇴근: 이어 붙임 / 나눠 적지 않은 날은 지금처럼 합치기만
+  const again = (d, h1, h2) => { const w = keep(d).w; E.applyPunch(w, new Date(2026, 11, 1, h1, 0)); E.applyPunch(w, new Date(2026, 11, 1, h2, 0)); return E.workerShifts(w, '2026-12')[0]; };
+  const early = { off: false, start: '08:00', end: '16:00', breakMinutes: 180, parts: [['08:00', '10:00'], ['13:00', '16:00']] };
+  assert.deepStrictEqual(again(early, 18, 20), { off: false, start: '08:00', end: '20:00', breakMinutes: 300, parts: [['08:00', '10:00'], ['13:00', '16:00'], ['18:00', '20:00']] });
+  assert.strictEqual(again({ off: false, start: '08:00', end: '10:00', breakMinutes: 0 }, 13, 16).parts, undefined);
+});
+
 test('버전: 엔진 번들의 ALBA_VERSION이 package.json 버전과 같다', () => {
   const fs = require('fs'), path = require('path');
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
